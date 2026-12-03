@@ -222,6 +222,26 @@ impl Shell for Nu {
         }
     }
 
+    // A double-quoted string has escapes but no interpolation, which only `$"..."` has
+    // https://www.nushell.sh/book/working_with_strings.html#double-quoted-strings
+    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
+        format!(
+            "$env.{} = {}",
+            get_env_key_native(key),
+            Self::quote_string(value)
+        )
+    }
+
+    fn format_path_set_literal(&self, paths: &[String]) -> String {
+        let value = paths
+            .iter()
+            .map(Self::quote_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+
+        format!("$env.{} = [{value}]", get_env_key_native("PATH"))
+    }
+
     fn format_hook(&self, hook: Hook) -> Result<String, crate::ShellError> {
         // https://www.nushell.sh/book/hooks.html#adding-a-single-hook-to-existing-config
         Ok(normalize_newlines(match hook {

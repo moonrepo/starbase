@@ -91,6 +91,42 @@ impl Shell for Murex {
         }
     }
 
+    // A single-quoted string is literal, but has no escapes, so it can't contain
+    // a single quote. Neither can a double-quoted string contain a double quote.
+    // A value with a single quote is exported as a bareword instead, in which a
+    // backslash escapes any character, and `\n`, `\r` and `\t` are control characters.
+    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
+        if !value.contains('\'') {
+            return format!("$ENV.{key}='{value}'");
+        }
+
+        let mut output = format!("export {key}=");
+
+        for ch in value.chars() {
+            match ch {
+                '\n' => output.push_str("\\n"),
+                '\r' => output.push_str("\\r"),
+                '\t' => output.push_str("\\t"),
+                _ if ch.is_ascii_alphanumeric()
+                    || !ch.is_ascii()
+                    || matches!(ch, '_' | '-' | '.' | '/' | ':' | ',' | '+') =>
+                {
+                    output.push(ch)
+                }
+                _ => {
+                    output.push('\\');
+                    output.push(ch);
+                }
+            }
+        }
+
+        output
+    }
+
+    fn format_path_set_literal(&self, paths: &[String]) -> String {
+        self.format_env_set_literal("PATH", &paths.join(PATH_DELIMITER))
+    }
+
     // hook referenced from https://github.com/direnv/direnv/blob/ff451a860b31f176d252c410b43d7803ec0f8b23/internal/cmd/shell_murex.go#L12
     fn format_hook(&self, hook: Hook) -> Result<String, crate::ShellError> {
         Ok(normalize_newlines(match hook {

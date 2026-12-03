@@ -1,0 +1,48 @@
+---
+source: crates/shell/tests/shell_test.rs
+expression: rendered
+---
+ash:
+export PATH=/with' space:/it'\'s' $(cmd)';
+
+bash:
+export PATH=$'/with space:/it\'s $(cmd)';
+
+dash:
+export PATH=/with' space:/it'\'s' $(cmd)';
+
+elvish:
+set paths = ['/with space' '/it''s $(cmd)'];
+
+fish:
+set -gx PATH /with' space' /it\'s' $(cmd)';
+
+ion:
+export PATH="/with space:/it's \$(cmd)"
+
+murex:
+export PATH=/with\ space:/it\'s\ \$\(cmd\)
+
+nu:
+$env.PATH = ["/with space", "/it's $(cmd)"]
+
+powershell:
+$env:PATH = @(
+  '/with space'
+  '/it''s $(cmd)'
+) -join [IO.PATH]::PathSeparator;
+
+pwsh:
+$env:PATH = @(
+  '/with space'
+  '/it''s $(cmd)'
+) -join [IO.PATH]::PathSeparator;
+
+sh:
+export PATH=/with' space:/it'\'s' $(cmd)';
+
+xonsh:
+$PATH = ["/with space", "/it's $(cmd)"]
+
+zsh:
+export PATH=$'/with space:/it\'s $(cmd)';

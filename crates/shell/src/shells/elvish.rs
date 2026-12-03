@@ -24,6 +24,12 @@ impl Elvish {
             .replace_all(value.as_ref(), "$$E:$name")
             .replace("$E:HOME", "{~}")
     }
+
+    // A single-quoted string is literal, and `''` is its only escape
+    // https://elv.sh/ref/language.html#single-quoted-string
+    fn quote_literal(value: &str) -> String {
+        format!("'{}'", value.replace('\'', "''"))
+    }
 }
 
 // https://elv.sh/ref/command.html#using-elvish-interactivelyn
@@ -139,6 +145,20 @@ impl Shell for Elvish {
                 format!("unset-env {};", self.quote(key))
             }
         }
+    }
+
+    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
+        format!("set-env {key} {};", Self::quote_literal(value))
+    }
+
+    fn format_path_set_literal(&self, paths: &[String]) -> String {
+        let value = paths
+            .iter()
+            .map(|path| Self::quote_literal(path))
+            .collect::<Vec<_>>()
+            .join(" ");
+
+        format!("set paths = [{value}];")
     }
 
     fn format_hook(&self, hook: Hook) -> Result<String, crate::ShellError> {

@@ -135,6 +135,20 @@ pub trait Shell: Debug + Display + Send + Sync {
         })
     }
 
+    /// Format an environment variable that will be set to the entire shell, where
+    /// the value is taken literally: it's quoted so that the shell expands nothing
+    /// within it (variables, commands, globs, `~`, escapes, etc).
+    ///
+    /// Unlike [`Shell::format_env_set`], the key is written as-is, so it must be a
+    /// valid environment variable name: ASCII letters, digits, and underscores,
+    /// not starting with a digit.
+    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
+        format!(
+            "export {key}={};",
+            self.create_quoter(Quotable::from(value)).quote()
+        )
+    }
+
     /// Format an environment variable that will be unset from the entire shell.
     fn format_env_unset(&self, key: &str) -> String {
         self.format(Statement::UnsetEnv { key, hook: false })
@@ -158,6 +172,12 @@ pub trait Shell: Debug + Display + Send + Sync {
             orig_key: None,
             hook: false,
         })
+    }
+
+    /// Format the provided paths to override the `PATH` environment variable,
+    /// where each path is taken literally, like [`Shell::format_env_set_literal`].
+    fn format_path_set_literal(&self, paths: &[String]) -> String {
+        self.format_env_set_literal("PATH", &paths.join(":"))
     }
 
     /// Format a hook for the current shell.

@@ -91,6 +91,28 @@ impl Shell for Ion {
         }
     }
 
+    // A single-quoted string is literal, but can't contain a single quote,
+    // so such a value is double-quoted instead, with expansions escaped
+    // https://doc.redox-os.org/ion-manual/expansions/00-expansions.html
+    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
+        if !value.contains('\'') {
+            return format!("export {key}='{value}'");
+        }
+
+        let mut output = format!("export {key}=\"");
+
+        for ch in value.chars() {
+            if matches!(ch, '\\' | '"' | '$' | '@') {
+                output.push('\\');
+            }
+
+            output.push(ch);
+        }
+
+        output.push('"');
+        output
+    }
+
     fn get_config_path(&self, home_dir: &Path) -> PathBuf {
         get_config_dir(home_dir).join("ion").join("initrc")
     }

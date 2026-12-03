@@ -72,6 +72,25 @@ impl Shell for Fish {
         }
     }
 
+    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
+        format!(
+            "set -gx {key} {};",
+            self.create_quoter(Quotable::from(value)).quote()
+        )
+    }
+
+    fn format_path_set_literal(&self, paths: &[String]) -> String {
+        let mut output = String::from("set -gx PATH");
+
+        for path in paths {
+            output.push(' ');
+            output.push_str(&self.create_quoter(Quotable::from(path.as_str())).quote());
+        }
+
+        output.push(';');
+        output
+    }
+
     fn format_hook(&self, hook: Hook) -> Result<String, crate::ShellError> {
         Ok(normalize_newlines(match hook {
             Hook::Activate { command, function } | Hook::Deactivate { command, function } => {

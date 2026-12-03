@@ -157,6 +157,27 @@ impl PowerShell {
             }
         }
     }
+
+    // A single-quoted string is literal, and a doubled quote is its only escape.
+    // PowerShell also accepts the Unicode single quotation marks as quotes, so
+    // those are doubled as well, otherwise they would end the string.
+    // https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_quoting_rules#single-quoted-strings
+    fn quote_literal(value: &str) -> String {
+        let mut output = String::with_capacity(value.len() + 2);
+
+        output.push('\'');
+
+        for ch in value.chars() {
+            if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+                output.push(ch);
+            }
+
+            output.push(ch);
+        }
+
+        output.push('\'');
+        output
+    }
 }
 
 // https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_profiles?view=powershell-5.1
@@ -247,6 +268,27 @@ impl Shell for PowerShell {
                 )
             }
         }
+    }
+
+    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
+        format!(
+            "$env:{} = {};",
+            get_env_key_native(key),
+            Self::quote_literal(value)
+        )
+    }
+
+    fn format_path_set_literal(&self, paths: &[String]) -> String {
+        let mut value = format!("$env:{} = @(\n", get_env_key_native("PATH"));
+
+        for path in paths {
+            value.push_str("  ");
+            value.push_str(&Self::quote_literal(path));
+            value.push('\n');
+        }
+
+        value.push_str(") -join [IO.PATH]::PathSeparator;");
+        value
     }
 
     // Windows PowerShell 5.1 lacks `LocationChangedAction` (added in
