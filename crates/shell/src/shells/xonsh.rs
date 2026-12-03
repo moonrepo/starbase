@@ -19,27 +19,45 @@ impl Xonsh {
     }
 
     /// Format a string expression while preserving `$VAR` environment references.
+    /// A reference is concatenated (`$HOME + "/.proto"`) rather than interpolated
+    /// (`f"{$HOME}/.proto"`), as some xonsh releases can't parse `$` within an
+    /// f-string on newer Pythons (0.22 on Python 3.14).
     fn format_string(&self, value: &str) -> String {
         let env_regex = get_env_var_regex();
-        let mut output = String::with_capacity(value.len() + 3);
+
+        if !env_regex.is_match(value) {
+            let mut output = String::with_capacity(value.len() + 3);
+            output.push_str("f\"");
+            Self::push_string_literal(&mut output, value, true);
+            output.push('"');
+
+            return output;
+        }
+
+        let mut parts = vec![];
         let mut last = 0;
 
-        output.push_str("f\"");
+        let push_literal = |parts: &mut Vec<String>, literal: &str| {
+            if !literal.is_empty() {
+                let mut output = String::with_capacity(literal.len() + 2);
+                output.push('"');
+                Self::push_string_literal(&mut output, literal, false);
+                output.push('"');
+                parts.push(output);
+            }
+        };
 
         for env_match in env_regex.find_iter(value) {
-            Self::push_string_literal(&mut output, &value[last..env_match.start()]);
-            output.push('{');
-            output.push_str(env_match.as_str());
-            output.push('}');
+            push_literal(&mut parts, &value[last..env_match.start()]);
+            parts.push(env_match.as_str().to_owned());
             last = env_match.end();
         }
 
-        Self::push_string_literal(&mut output, &value[last..]);
-        output.push('"');
-        output
+        push_literal(&mut parts, &value[last..]);
+        parts.join(" + ")
     }
 
-    fn push_string_literal(output: &mut String, value: &str) {
+    fn push_string_literal(output: &mut String, value: &str, fstring: bool) {
         for ch in value.chars() {
             match ch {
                 '\0' => output.push_str("\\0"),
@@ -48,8 +66,8 @@ impl Xonsh {
                 '\r' => output.push_str("\\r"),
                 '"' => output.push_str("\\\""),
                 '\\' => output.push_str("\\\\"),
-                '{' => output.push_str("{{"),
-                '}' => output.push_str("}}"),
+                '{' if fstring => output.push_str("{{"),
+                '}' if fstring => output.push_str("}}"),
                 _ => output.push(ch),
             }
         }
@@ -179,7 +197,7 @@ mod tests {
     fn formats_env_var() {
         assert_eq!(
             Xonsh.format_env_set("PROTO_HOME", "$HOME/.proto"),
-            r#"$PROTO_HOME = f"{$HOME}/.proto""#
+            r#"$PROTO_HOME = $HOME + "/.proto""#
         );
         assert_eq!(Xonsh.format_env_set("BOOL", "true"), r#"$BOOL = f"true""#);
         assert_eq!(Xonsh.format_env_set("FOO", "don't"), r#"$FOO = f"don't""#);
@@ -223,7 +241,7 @@ mod tests {
     fn formats_path_prepend() {
         assert_eq!(
             Xonsh.format_path_prepend(&["$PROTO_HOME/shims".into(), "$PROTO_HOME/bin".into()]),
-            r#"$PATH = [f"{$PROTO_HOME}/shims", f"{$PROTO_HOME}/bin"] + $PATH"#
+            r#"$PATH = [$PROTO_HOME + "/shims", $PROTO_HOME + "/bin"] + $PATH"#
         );
     }
 
@@ -231,7 +249,7 @@ mod tests {
     fn formats_path_set() {
         assert_eq!(
             Xonsh.format_path_set(&["$PROTO_HOME/shims".into(), "$PROTO_HOME/bin".into()]),
-            r#"$PATH = [f"{$PROTO_HOME}/shims", f"{$PROTO_HOME}/bin"]"#
+            r#"$PATH = [$PROTO_HOME + "/shims", $PROTO_HOME + "/bin"]"#
         );
     }
 
@@ -240,6 +258,11 @@ mod tests {
         assert_eq!(
             Xonsh.format_env_set("VALUE", "a {value} with \\\"quotes\\\""),
             r#"$VALUE = f"a {{value}} with \\\"quotes\\\"""#
+        );
+        // Braces are only escaped within an f-string
+        assert_eq!(
+            Xonsh.format_env_set("VALUE", "{a} $HOME \"q\""),
+            r#"$VALUE = "{a} " + $HOME + " \"q\"""#
         );
     }
 
@@ -300,7 +323,7 @@ mod tests {
         );
         assert_eq!(
             Xonsh.format_alias_set("proto", "$PROTO_HOME/bin/proto"),
-            r#"aliases["proto"] = f"{$PROTO_HOME}/bin/proto""#
+            r#"aliases["proto"] = $PROTO_HOME + "/bin/proto""#
         );
         assert_eq!(
             Xonsh.format_alias_set("brace", "echo {value}"),

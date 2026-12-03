@@ -1,6 +1,5 @@
 ---
 source: crates/shell/tests/shell_test.rs
-assertion_line: 169
 expression: rendered
 ---
 ash:
@@ -49,7 +48,7 @@ sh:
 export PATH="/with space;x:/it's \"q\":$PROTO_HOME/bin";
 
 xonsh:
-$PATH = [f"/with space;x", f"/it's \"q\"", f"{$PROTO_HOME}/bin"]
+$PATH = [f"/with space;x", f"/it's \"q\"", $PROTO_HOME + "/bin"]
 
 zsh:
 export PATH="/with space;x:/it's \"q\":$PROTO_HOME/bin";

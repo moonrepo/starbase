@@ -136,7 +136,8 @@ fn formats_env_values_as_a_single_word_for_every_shell() {
                 "{shell_type}:\n{}\n{}\n{}",
                 shell.format_env_set("KEY", "x;y&z * ? [a] {a,b}"),
                 shell.format_env_set("KEY", "it's \"q\" \\"),
-                shell.format_env_set("KEY", "$HOME/x;y (z)"),
+                // Not `$HOME`, which nu reads from another variable on Windows
+                shell.format_env_set("KEY", "$PROTO_HOME/x;y (z)"),
             )
         })
         .collect::<Vec<_>>()
