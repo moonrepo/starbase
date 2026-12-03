@@ -123,6 +123,53 @@ fn expression_shells_quote_a_plain_env_value() {
     }
 }
 
+// Every value must stay a single word, with its syntax quoted, while variables
+// still expand. `env_quoting_test.rs` evaluates the output in each real shell.
+#[test]
+fn formats_env_values_as_a_single_word_for_every_shell() {
+    let rendered = ShellType::variants()
+        .iter()
+        .map(|shell_type| {
+            let shell = shell_type.build();
+
+            format!(
+                "{shell_type}:\n{}\n{}\n{}",
+                shell.format_env_set("KEY", "x;y&z * ? [a] {a,b}"),
+                shell.format_env_set("KEY", "it's \"q\" \\"),
+                // Not `$HOME`, which nu reads from another variable on Windows
+                shell.format_env_set("KEY", "$PROTO_HOME/x;y (z)"),
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    assert_snapshot!(rendered);
+}
+
+// The delimiter and nushell's `PATH` key differ on Windows
+#[cfg(unix)]
+#[test]
+fn formats_path_entries_as_a_single_word_for_every_shell() {
+    let paths = [
+        "/with space;x".to_owned(),
+        "/it's \"q\"".to_owned(),
+        "$PROTO_HOME/bin".to_owned(),
+    ];
+
+    let rendered = ShellType::variants()
+        .iter()
+        .map(|shell_type| {
+            format!(
+                "{shell_type}:\n{}",
+                shell_type.build().format_path_set(&paths)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n\n");
+
+    assert_snapshot!(rendered);
+}
+
 #[test]
 #[serial]
 fn detects_a_shell_with_env_var() {

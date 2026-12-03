@@ -62,31 +62,39 @@ impl Nu {
         }
     }
 
-    /// Quotes a value for the right-hand side of an assignment. The shared
-    /// quoter leaves simple words bare, but Nushell parses a bare word in an
-    /// assignment as an external command call ("External command calls must be
-    /// explicit in assignments"), so anything the quoter left unquoted is
-    /// quoted here instead.
-    fn quote_assignment(&self, value: &str) -> String {
-        let quoted = self.quote(value);
+    /// Format a double-quoted string, in which nothing is interpolated.
+    fn quote_string(value: impl AsRef<str>) -> String {
+        let mut output = String::from("\"");
 
-        // Must stay in sync with the pairs registered in `create_quoter`
-        if ["$\"", "$'", "r#", "\"", "'", "`"]
-            .iter()
-            .any(|open| quoted.starts_with(open))
-        {
-            quoted
-        } else {
-            Self::quote_string(value)
-        }
+        Self::push_escaped(&mut output, value.as_ref(), false);
+        output.push('"');
+        output
     }
 
-    fn quote_string(value: impl AsRef<str>) -> String {
-        let value = value.as_ref();
-        let mut output = String::with_capacity(value.len() + 2);
+    /// Format an interpolated string, in which environment variables expand:
+    /// `$FOO/bin` -> `$"($env.FOO)/bin"`. Parentheses are escaped, as they
+    /// would otherwise run their contents as a command.
+    fn interpolate_string(value: &str) -> String {
+        let mut output = String::from("$\"");
+        let mut last = 0;
 
+        for cap in get_env_var_regex().captures_iter(value) {
+            let env_match = cap.get(0).unwrap();
+
+            Self::push_escaped(&mut output, &value[last..env_match.start()], true);
+            output.push_str("($env.");
+            output.push_str(get_env_key_native(cap.name("name").unwrap().as_str()));
+            output.push(')');
+            last = env_match.end();
+        }
+
+        Self::push_escaped(&mut output, &value[last..], true);
         output.push('"');
+        output
+    }
 
+    // https://www.nushell.sh/book/working_with_strings.html#double-quoted-strings
+    fn push_escaped(output: &mut String, value: &str, interpolated: bool) {
         for ch in value.chars() {
             match ch {
                 '\0' => output.push_str("\\u{0}"),
@@ -95,12 +103,11 @@ impl Nu {
                 '\r' => output.push_str("\\r"),
                 '"' => output.push_str("\\\""),
                 '\\' => output.push_str("\\\\"),
+                '(' if interpolated => output.push_str("\\("),
+                ')' if interpolated => output.push_str("\\)"),
                 _ => output.push(ch),
             }
         }
-
-        output.push('"');
-        output
     }
 }
 
@@ -194,11 +201,19 @@ impl Shell for Nu {
                         get_env_key_native("HOME"),
                         Self::quote_string(path)
                     )
-                } else {
+                } else if get_env_var_regex().is_match(value) {
                     format!(
                         "$env.{} = {}",
                         get_env_key_native(key),
-                        self.quote_assignment(value)
+                        Self::interpolate_string(value)
+                    )
+                } else {
+                    // A bare word would be an external command call, so a
+                    // value is always quoted
+                    format!(
+                        "$env.{} = {}",
+                        get_env_key_native(key),
+                        Self::quote_string(value)
                     )
                 }
             }
@@ -551,7 +566,7 @@ mod tests {
             Nu.format_env_set("PROTO_ACTIVATED_ENV", "MY_VAR"),
             r#"$env.PROTO_ACTIVATED_ENV = "MY_VAR""#
         );
-        assert_eq!(Nu.format_env_set("FOO", ""), "$env.FOO = ''");
+        assert_eq!(Nu.format_env_set("FOO", ""), r#"$env.FOO = """#);
     }
 
     #[test]

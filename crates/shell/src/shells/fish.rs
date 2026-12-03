@@ -5,6 +5,7 @@ use crate::helpers::{
 use crate::hooks::*;
 use crate::quoter::*;
 use shell_quote::{Fish as FishQuoter, Quotable, QuoteRefExt};
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -19,6 +20,14 @@ impl Fish {
     }
 }
 
+/// Escape characters for a double-quoted string, in which `\"`, `\$` and `\\`
+/// are the only escapes, so `\n`, `\t`, etc. would be taken as is. `$` is left
+/// unescaped so that variables still expand.
+/// https://fishshell.com/docs/current/language.html#quotes
+fn fish_expansion_escape_chars() -> HashMap<char, &'static str> {
+    HashMap::from_iter([('"', "\\\""), ('\\', "\\\\")])
+}
+
 // https://fishshell.com/docs/current/language.html#configuration
 impl Shell for Fish {
     fn create_quoter<'a>(&self, data: Quotable<'a>) -> Quoter<'a> {
@@ -26,6 +35,7 @@ impl Shell for Fish {
             data,
             QuoterOptions {
                 on_quote: Some(Arc::new(|data| data.quoted(FishQuoter))),
+                replacements_expansion: fish_expansion_escape_chars(),
                 ..Default::default()
             },
         )
@@ -40,9 +50,10 @@ impl Shell for Fish {
                 ..
             } => {
                 let key = key.unwrap_or("PATH");
+                let escapes = fish_expansion_escape_chars();
                 let value = paths
                     .iter()
-                    .map(|p| format!(r#""{p}""#))
+                    .map(|path| apply_quote(Quotable::from(path.as_str()), ("\"", "\""), &escapes))
                     .collect::<Vec<_>>()
                     .join(" ");
 
@@ -55,7 +66,11 @@ impl Shell for Fish {
                 format!("alias {} {};", name, self.quote(value))
             }
             Statement::SetEnv { key, value, .. } => {
-                format!("set -gx {} {};", key, self.quote(value))
+                format!(
+                    "set -gx {} {};",
+                    key,
+                    self.create_quoter(value.into()).quote_value()
+                )
             }
             Statement::SetFunction { name, body, .. } => {
                 format!("function {name};\n{}\nend;", indent_lines(body, "  "))

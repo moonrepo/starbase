@@ -1,0 +1,68 @@
+---
+source: crates/shell/tests/shell_test.rs
+expression: rendered
+---
+ash:
+export KEY=x';y&z * ? [a] {a,b}';
+export KEY="it's \"q\" \\";
+export KEY="$PROTO_HOME/x;y (z)";
+
+bash:
+export KEY=$'x;y&z * ? [a] {a,b}';
+export KEY="it's \"q\" \\";
+export KEY="$PROTO_HOME/x;y (z)";
+
+dash:
+export KEY=x';y&z * ? [a] {a,b}';
+export KEY="it's \"q\" \\";
+export KEY="$PROTO_HOME/x;y (z)";
+
+elvish:
+set-env KEY 'x;y&z * ? [a] {a,b}';
+set-env KEY 'it''s "q" \';
+set-env KEY $E:PROTO_HOME'/x;y (z)';
+
+fish:
+set -gx KEY x';y&z * ? [a] {a,b}';
+set -gx KEY "it's \"q\" \\";
+set -gx KEY "$PROTO_HOME/x;y (z)";
+
+ion:
+export KEY='x;y&z * ? [a] {a,b}'
+export KEY="it's \"q\" \\"
+export KEY="${env::PROTO_HOME}/x;y (z)"
+
+murex:
+$ENV.KEY='x;y&z * ? [a] {a,b}'
+export KEY=it\'s\ \"q\"\ \\
+$ENV.KEY="$ENV.PROTO_HOME/x;y (z)"
+
+nu:
+$env.KEY = "x;y&z * ? [a] {a,b}"
+$env.KEY = "it's \"q\" \\"
+$env.KEY = $"($env.PROTO_HOME)/x;y \(z\)"
+
+powershell:
+$env:KEY = 'x;y&z * ? [a] {a,b}';
+$env:KEY = 'it''s "q" \';
+$env:KEY = "$env:PROTO_HOME/x;y (z)";
+
+pwsh:
+$env:KEY = 'x;y&z * ? [a] {a,b}';
+$env:KEY = 'it''s "q" \';
+$env:KEY = "$env:PROTO_HOME/x;y (z)";
+
+sh:
+export KEY=x';y&z * ? [a] {a,b}';
+export KEY="it's \"q\" \\";
+export KEY="$PROTO_HOME/x;y (z)";
+
+xonsh:
+$KEY = f"x;y&z * ? [a] {{a,b}}"
+$KEY = f"it's \"q\" \\"
+$KEY = $PROTO_HOME + "/x;y (z)"
+
+zsh:
+export KEY=$'x;y&z * ? [a] {a,b}';
+export KEY="it's \"q\" \\";
+export KEY="$PROTO_HOME/x;y (z)";
