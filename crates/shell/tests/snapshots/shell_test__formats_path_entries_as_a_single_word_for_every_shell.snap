@@ -1,0 +1,55 @@
+---
+source: crates/shell/tests/shell_test.rs
+assertion_line: 169
+expression: rendered
+---
+ash:
+export PATH="/with space;x:/it's \"q\":$PROTO_HOME/bin";
+
+bash:
+export PATH="/with space;x:/it's \"q\":$PROTO_HOME/bin";
+
+dash:
+export PATH="/with space;x:/it's \"q\":$PROTO_HOME/bin";
+
+elvish:
+set paths = ['/with space;x' '/it''s "q"' $E:PROTO_HOME'/bin'];
+
+fish:
+set -gx PATH "/with space;x" "/it's \"q\"" "$PROTO_HOME/bin";
+
+ion:
+export PATH = "/with space;x:/it's \"q\":${env::PROTO_HOME}/bin"
+
+murex:
+export PATH=/with\ space\;x:/it\'s\ \"q\":$ENV.PROTO_HOME/bin
+
+nu:
+$env.PATH = ([]
+  | prepend ($env.PROTO_HOME | path join "bin")
+  | prepend "/it's \"q\""
+  | prepend "/with space;x"
+  | uniq)
+
+powershell:
+$env:PATH = @(
+  "/with space;x"
+  "/it's ""q"""
+  (Join-Path $env:PROTO_HOME "bin")
+) -join [IO.PATH]::PathSeparator;
+
+pwsh:
+$env:PATH = @(
+  "/with space;x"
+  "/it's ""q"""
+  (Join-Path $env:PROTO_HOME "bin")
+) -join [IO.PATH]::PathSeparator;
+
+sh:
+export PATH="/with space;x:/it's \"q\":$PROTO_HOME/bin";
+
+xonsh:
+$PATH = [f"/with space;x", f"/it's \"q\"", f"{$PROTO_HOME}/bin"]
+
+zsh:
+export PATH="/with space;x:/it's \"q\":$PROTO_HOME/bin";

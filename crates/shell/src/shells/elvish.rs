@@ -18,17 +18,52 @@ impl Elvish {
         Self
     }
 
-    // $FOO -> ${env::FOO}
-    fn replace_env(&self, value: impl AsRef<str>) -> String {
-        get_env_var_regex()
-            .replace_all(value.as_ref(), "$$E:$name")
-            .replace("$E:HOME", "{~}")
+    /// Format a value as a single word. A double-quoted string expands nothing,
+    /// so the value is compounded from single-quoted parts and bare variables:
+    /// `$FOO/bin` -> `$E:FOO'/bin'`, and `$HOME` -> `{~}`.
+    fn format_value(&self, value: &str) -> String {
+        let env_regex = get_env_var_regex();
+
+        if !env_regex.is_match(value) && self.create_quoter(value.into()).is_bareword() {
+            return value.to_owned();
+        }
+
+        let mut output = String::new();
+        let mut last = 0;
+
+        for cap in env_regex.captures_iter(value) {
+            let env_match = cap.get(0).unwrap();
+
+            Self::push_literal(&mut output, &value[last..env_match.start()]);
+
+            match cap.name("name").unwrap().as_str() {
+                "HOME" => output.push_str("{~}"),
+                name => {
+                    output.push_str("$E:");
+                    output.push_str(name);
+                }
+            }
+
+            last = env_match.end();
+        }
+
+        Self::push_literal(&mut output, &value[last..]);
+
+        if output.is_empty() {
+            output.push_str("''");
+        }
+
+        output
     }
 
     // A single-quoted string is literal, and `''` is its only escape
     // https://elv.sh/ref/language.html#single-quoted-string
-    fn quote_literal(value: &str) -> String {
-        format!("'{}'", value.replace('\'', "''"))
+    fn push_literal(output: &mut String, value: &str) {
+        if !value.is_empty() {
+            output.push('\'');
+            output.push_str(&value.replace('\'', "''"));
+            output.push('\'');
+        }
     }
 }
 
@@ -64,13 +99,11 @@ impl Shell for Elvish {
                 ..
             } => {
                 let key = key.unwrap_or("PATH");
-                let value = self.replace_env(
-                    paths
-                        .iter()
-                        .map(|p| self.quote(p))
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                );
+                let value = paths
+                    .iter()
+                    .map(|path| self.format_value(path))
+                    .collect::<Vec<_>>()
+                    .join(" ");
 
                 match orig_key {
                     Some(orig_key) => {
@@ -78,8 +111,11 @@ impl Shell for Elvish {
                             format!("set paths = [{value} $@paths];")
                         } else {
                             format!(
-                                r#"set-env {key} "{}{PATH_DELIMITER}"$E:{orig_key};"#,
-                                paths.join(PATH_DELIMITER)
+                                "set-env {key} {};",
+                                self.format_value(&format!(
+                                    "{}{PATH_DELIMITER}${orig_key}",
+                                    paths.join(PATH_DELIMITER)
+                                ))
                             )
                         }
                     }
@@ -101,11 +137,7 @@ impl Shell for Elvish {
                 }
             }
             Statement::SetEnv { key, value, .. } => {
-                format!(
-                    "set-env {} {};",
-                    self.quote(key),
-                    self.quote(self.replace_env(value).as_str())
-                )
+                format!("set-env {} {};", self.quote(key), self.format_value(value))
             }
             // An alias lives in the `{name}~` slot, not `{name}`. A hook
             // cannot use `del`, since a missing variable is a compilation
@@ -145,20 +177,6 @@ impl Shell for Elvish {
                 format!("unset-env {};", self.quote(key))
             }
         }
-    }
-
-    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
-        format!("set-env {key} {};", Self::quote_literal(value))
-    }
-
-    fn format_path_set_literal(&self, paths: &[String]) -> String {
-        let value = paths
-            .iter()
-            .map(|path| Self::quote_literal(path))
-            .collect::<Vec<_>>()
-            .join(" ");
-
-        format!("set paths = [{value}];")
     }
 
     fn format_hook(&self, hook: Hook) -> Result<String, crate::ShellError> {
@@ -230,12 +248,12 @@ mod tests {
     fn formats_env_var() {
         assert_eq!(
             Elvish.format_env_set("PROTO_HOME", "$HOME/.proto"),
-            "set-env PROTO_HOME {~}/.proto;"
+            "set-env PROTO_HOME {~}'/.proto';"
         );
         assert_eq!(Elvish.format_env_set("FOO", "bar"), "set-env FOO bar;");
         assert_eq!(
             Elvish.format_env_set("FOO", "don't"),
-            "set-env FOO \"don't\";"
+            "set-env FOO 'don''t';"
         );
     }
 
@@ -244,7 +262,7 @@ mod tests {
     fn formats_path_prepend() {
         assert_eq!(
             Elvish.format_path_prepend(&["$PROTO_HOME/shims".into(), "$PROTO_HOME/bin".into()]),
-            r#"set paths = ["$E:PROTO_HOME/shims" "$E:PROTO_HOME/bin" $@paths];"#
+            r#"set paths = [$E:PROTO_HOME'/shims' $E:PROTO_HOME'/bin' $@paths];"#
         );
     }
 
@@ -253,7 +271,7 @@ mod tests {
     fn formats_path_prepend() {
         assert_eq!(
             Elvish.format_path_prepend(&["$PROTO_HOME/shims".into(), "$PROTO_HOME/bin".into()]),
-            r#"set paths = ["$E:PROTO_HOME/shims" "$E:PROTO_HOME/bin" $@paths];"#
+            r#"set paths = [$E:PROTO_HOME'/shims' $E:PROTO_HOME'/bin' $@paths];"#
         );
     }
 
@@ -261,7 +279,7 @@ mod tests {
     fn formats_path_set() {
         assert_eq!(
             Elvish.format_path_set(&["$PROTO_HOME/shims".into(), "$PROTO_HOME/bin".into()]),
-            r#"set paths = ["$E:PROTO_HOME/shims" "$E:PROTO_HOME/bin"];"#
+            r#"set paths = [$E:PROTO_HOME'/shims' $E:PROTO_HOME'/bin'];"#
         );
     }
 

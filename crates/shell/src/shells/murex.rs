@@ -24,17 +24,58 @@ impl Murex {
             .to_string()
     }
 
-    /// Quote a value for the right side of an assignment, which murex parses
-    /// as an expression. A bareword is a syntax error there, so a value that
-    /// needs no shell quoting still needs syntax quoting.
-    fn quote_assignment(&self, value: &str) -> String {
-        let quoter = self.create_quoter(value.into());
+    /// Format a statement that sets the variable to the value as a single word,
+    /// in which environment variables expand. The right side of an assignment is
+    /// an expression, where a bareword is a syntax error, so it's always quoted.
+    fn format_set(&self, key: &str, value: &str) -> String {
+        let key = self.quote(key);
+        let expands = get_env_var_regex().is_match(value);
 
-        // Interpolated and already quoted values keep the quoting they have
-        if quoter.is_empty() || quoter.is_quoted() || quoter.requires_expansion() {
-            self.quote(value)
-        } else {
-            self.create_quoter(value.into()).quote()
+        // A single-quoted string is literal, and has no escapes
+        if !expands && !value.contains('\'') {
+            return format!("$ENV.{key}='{value}'");
+        }
+
+        let value = self.replace_env(value);
+
+        // A double-quoted string expands variables, and `\` escapes any character
+        // within it, but it can't contain a double quote
+        if !value.contains('"') {
+            let mut output = format!("$ENV.{key}=\"");
+
+            Self::push_escaped(&mut output, &value, |ch| ch == '\\');
+            output.push('"');
+
+            return output;
+        }
+
+        // Otherwise an exported bareword, in which `\` escapes any character,
+        // including a quote, and variables expand
+        let mut output = format!("export {key}=");
+
+        Self::push_escaped(&mut output, &value, |ch| {
+            ch.is_ascii()
+                && !ch.is_ascii_alphanumeric()
+                && !matches!(ch, '$' | '_' | '.' | '/' | ':' | '-')
+        });
+
+        output
+    }
+
+    fn push_escaped(output: &mut String, value: &str, escape: impl Fn(char) -> bool) {
+        for ch in value.chars() {
+            match ch {
+                '\n' => output.push_str("\\n"),
+                '\r' => output.push_str("\\r"),
+                '\t' => output.push_str("\\t"),
+                _ => {
+                    if escape(ch) {
+                        output.push('\\');
+                    }
+
+                    output.push(ch);
+                }
+            }
         }
     }
 }
@@ -57,25 +98,20 @@ impl Shell for Murex {
                 ..
             } => {
                 let key = key.unwrap_or("PATH");
-                let value = self.replace_env(paths.join(PATH_DELIMITER));
+                let mut value = paths.join(PATH_DELIMITER);
 
-                match orig_key {
-                    Some(orig_key) => {
-                        format!(r#"$ENV.{key}="{value}{PATH_DELIMITER}$ENV.{orig_key}""#)
-                    }
-                    None => format!(r#"$ENV.{key}="{value}""#),
+                if let Some(orig_key) = orig_key {
+                    value.push_str(PATH_DELIMITER);
+                    value.push('$');
+                    value.push_str(orig_key);
                 }
+
+                self.format_set(key, &value)
             }
             Statement::SetAlias { name, value, .. } => {
                 format!("alias {}={};", self.quote(name), self.quote(value))
             }
-            Statement::SetEnv { key, value, .. } => {
-                format!(
-                    "$ENV.{}={}",
-                    self.quote(key),
-                    self.quote_assignment(self.replace_env(value).as_str())
-                )
-            }
+            Statement::SetEnv { key, value, .. } => self.format_set(key, value),
             Statement::SetFunction { name, body, .. } => {
                 format!("function {name} {{\n{}\n}}", indent_lines(body, "  "))
             }
@@ -89,42 +125,6 @@ impl Shell for Murex {
                 format!("unset {};", self.quote(key))
             }
         }
-    }
-
-    // A single-quoted string is literal, but has no escapes, so it can't contain
-    // a single quote. Neither can a double-quoted string contain a double quote.
-    // A value with a single quote is exported as a bareword instead, in which a
-    // backslash escapes any character, and `\n`, `\r` and `\t` are control characters.
-    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
-        if !value.contains('\'') {
-            return format!("$ENV.{key}='{value}'");
-        }
-
-        let mut output = format!("export {key}=");
-
-        for ch in value.chars() {
-            match ch {
-                '\n' => output.push_str("\\n"),
-                '\r' => output.push_str("\\r"),
-                '\t' => output.push_str("\\t"),
-                _ if ch.is_ascii_alphanumeric()
-                    || !ch.is_ascii()
-                    || matches!(ch, '_' | '-' | '.' | '/' | ':' | ',' | '+') =>
-                {
-                    output.push(ch)
-                }
-                _ => {
-                    output.push('\\');
-                    output.push(ch);
-                }
-            }
-        }
-
-        output
-    }
-
-    fn format_path_set_literal(&self, paths: &[String]) -> String {
-        self.format_env_set_literal("PATH", &paths.join(PATH_DELIMITER))
     }
 
     // hook referenced from https://github.com/direnv/direnv/blob/ff451a860b31f176d252c410b43d7803ec0f8b23/internal/cmd/shell_murex.go#L12
@@ -184,7 +184,12 @@ mod tests {
             Murex.format_env_set("PROTO_HOME", "$HOME/.proto"),
             r#"$ENV.PROTO_HOME="$ENV.HOME/.proto""#
         );
-        assert_eq!(Murex.format_env_set("FOO", "don't"), "$ENV.FOO=%(don't)");
+        assert_eq!(Murex.format_env_set("FOO", "don't"), r#"$ENV.FOO="don't""#);
+        // A double-quoted string can't contain a double quote
+        assert_eq!(
+            Murex.format_env_set("FOO", r#"it's "$HOME""#),
+            r#"export FOO=it\'s\ \"$ENV.HOME\""#
+        );
         // The expression parser rejects a bareword, so a plain value is quoted
         assert_eq!(Murex.format_env_set("BOOL", "true"), "$ENV.BOOL='true'");
         assert_eq!(Murex.format_env_set("EMPTY", ""), "$ENV.EMPTY=''");

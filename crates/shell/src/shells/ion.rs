@@ -21,6 +21,26 @@ impl Ion {
             .replace_all(value.as_ref(), "$${env::$name}")
             .to_string()
     }
+
+    /// Quote a value as a single word, in which variables expand. A value without
+    /// expansions is single-quoted, which is literal, and any other value is
+    /// double-quoted, with `\` and `"` escaped.
+    /// https://doc.redox-os.org/ion-manual/expansions/00-expansions.html
+    fn quote_value(&self, value: &str) -> String {
+        if self.create_quoter(value.into()).is_bareword() {
+            return value.to_owned();
+        }
+
+        if !value.contains(['$', '@', '\'']) {
+            return format!("'{value}'");
+        }
+
+        format!("\"{}\"", Self::escape_double_quoted(value))
+    }
+
+    fn escape_double_quoted(value: &str) -> String {
+        value.replace('\\', "\\\\").replace('"', "\\\"")
+    }
 }
 
 impl Shell for Ion {
@@ -57,7 +77,7 @@ impl Shell for Ion {
                 ..
             } => {
                 let key = key.unwrap_or("PATH");
-                let value = self.replace_env(paths.join(":"));
+                let value = Self::escape_double_quoted(&self.replace_env(paths.join(":")));
 
                 match orig_key {
                     Some(orig_key) => format!(r#"export {key} = "{value}:${{env::{orig_key}}}""#,),
@@ -71,7 +91,7 @@ impl Shell for Ion {
                 format!(
                     "export {}={}",
                     self.quote(key),
-                    self.quote(self.replace_env(value).as_str())
+                    self.quote_value(&self.replace_env(value))
                 )
             }
             Statement::SetFunction { name, body, .. } => {
@@ -89,28 +109,6 @@ impl Shell for Ion {
                 format!("drop {}", self.quote(key))
             }
         }
-    }
-
-    // A single-quoted string is literal, but can't contain a single quote,
-    // so such a value is double-quoted instead, with expansions escaped
-    // https://doc.redox-os.org/ion-manual/expansions/00-expansions.html
-    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
-        if !value.contains('\'') {
-            return format!("export {key}='{value}'");
-        }
-
-        let mut output = format!("export {key}=\"");
-
-        for ch in value.chars() {
-            if matches!(ch, '\\' | '"' | '$' | '@') {
-                output.push('\\');
-            }
-
-            output.push(ch);
-        }
-
-        output.push('"');
-        output
     }
 
     fn get_config_path(&self, home_dir: &Path) -> PathBuf {

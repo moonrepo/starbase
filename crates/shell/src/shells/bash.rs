@@ -52,7 +52,12 @@ impl Shell for Bash {
                 ..
             } => {
                 let key = key.unwrap_or("PATH");
-                let mut value = paths.join(":");
+                let escapes = posix_expansion_escape_chars();
+                let mut value = paths
+                    .iter()
+                    .map(|path| apply_quote(Quotable::from(path.as_str()), ("", ""), &escapes))
+                    .collect::<Vec<_>>()
+                    .join(":");
 
                 if let Some(orig) = orig_key {
                     value.push_str(":$");
@@ -65,7 +70,11 @@ impl Shell for Bash {
                 format!("alias {}={};", self.quote(name), self.quote(value))
             }
             Statement::SetEnv { key, value, .. } => {
-                format!("export {}={};", self.quote(key), self.quote(value))
+                format!(
+                    "export {}={};",
+                    self.quote(key),
+                    self.create_quoter(value.into()).quote_value()
+                )
             }
             Statement::SetFunction { name, body, .. } => {
                 format!("{name}() {{\n{}\n}}", indent_lines(body, "  "))

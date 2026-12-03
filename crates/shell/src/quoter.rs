@@ -261,6 +261,31 @@ impl<'a> Quoter<'a> {
         self.quote()
     }
 
+    /// Quote the provided string as a single value, like the value of an environment
+    /// variable. Unlike [`Quoter::maybe_quote`], syntax that only takes effect when
+    /// unquoted (globs, braces, etc) is quoted too, so the string can't split into
+    /// multiple words or statements, and a string that looks quoted already is
+    /// quoted again, as its quotes are part of the value. A string that requires
+    /// expansion is still quoted for expansion, so variables and substitutions
+    /// within it apply.
+    pub fn quote_value(self) -> String {
+        if self.is_empty() {
+            let pair = &self.options.quote_pairs[0];
+
+            return format!("{}{}", pair.0, pair.1);
+        }
+
+        if self.is_bareword() {
+            return quotable_into_string(self.data);
+        }
+
+        if self.requires_expansion() {
+            return self.quote_expansion();
+        }
+
+        self.quote()
+    }
+
     /// Quote the provided string for expansion, substition, etc.
     /// This assumes the string is not already quoted.
     pub fn quote_expansion(self) -> String {
@@ -461,5 +486,18 @@ mod tests {
         options.quote_pairs.push(("%(".into(), ")".into(), false));
 
         assert_eq!(Quoter::new("don't", options).quote(), "%(don't)");
+    }
+
+    #[test]
+    fn quote_value_never_leaves_syntax_unquoted() {
+        for value in ["x;y?", "*", "[a]", "{a,b}"] {
+            assert_eq!(quoter(value).maybe_quote(), value);
+            assert_eq!(quoter(value).quote_value(), format!("'{value}'"));
+        }
+
+        assert_eq!(quoter("$HOME/x;y").quote_value(), "\"$HOME/x;y\"");
+        assert_eq!(quoter("\"a\"").quote_value(), "\"\\\"a\\\"\"");
+        assert_eq!(quoter("value").quote_value(), "value");
+        assert_eq!(quoter("").quote_value(), "''");
     }
 }

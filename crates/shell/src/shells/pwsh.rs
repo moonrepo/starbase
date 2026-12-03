@@ -37,14 +37,6 @@ impl Shell for Pwsh {
         self.inner.format(statement)
     }
 
-    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
-        self.inner.format_env_set_literal(key, value)
-    }
-
-    fn format_path_set_literal(&self, paths: &[String]) -> String {
-        self.inner.format_path_set_literal(paths)
-    }
-
     fn format_hook(&self, hook: Hook) -> Result<String, crate::ShellError> {
         Ok(normalize_newlines(match hook {
             Hook::Activate { command, function } | Hook::Deactivate { command, function } => {

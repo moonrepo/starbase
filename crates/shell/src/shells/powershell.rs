@@ -103,18 +103,27 @@ impl PowerShell {
 
         // When no variable, return as-is
         if !value.contains('$') {
-            return format!("\"{value}\"");
+            return Self::quote_expandable(value);
         }
 
-        // Otherwise split into segments and join
+        // Otherwise split into segments and join. Only a lone variable may be
+        // bare, any other segment is quoted
         let parts = self
             .replace_env(value)
             .split(['/', '\\'])
             .map(|part| {
-                if part.starts_with('$') {
+                let is_var = part == "$HOME"
+                    || part.strip_prefix("$env:").is_some_and(|name| {
+                        !name.is_empty()
+                            && name
+                                .chars()
+                                .all(|ch| ch.is_ascii_alphanumeric() || ch == '_')
+                    });
+
+                if is_var {
                     part.to_owned()
                 } else {
-                    format!("\"{part}\"")
+                    Self::quote_expandable(part)
                 }
             })
             .collect::<Vec<_>>();
@@ -126,57 +135,35 @@ impl PowerShell {
         format!("Join-Path {}", parts.join(" "))
     }
 
-    fn format_env_value(&self, value: &str) -> String {
-        if get_env_var_regex().is_match(value) {
-            let value = self.replace_env(value);
-            let mut output = String::with_capacity(value.len() + 2);
-
-            output.push('"');
-
-            for ch in value.chars() {
-                match ch {
-                    '`' => output.push_str("``"),
-                    '"' => output.push_str("\"\""),
-                    _ => output.push(ch),
-                }
-            }
-
-            output.push('"');
-            output
-        } else if value.contains('\\') {
-            self.create_quoter(value.into()).quote()
-        } else {
-            // PowerShell parses the right side of an assignment as a pipeline,
-            // so a bareword would run as a command instead of being a value
-            let quoter = self.create_quoter(value.into());
-
-            if quoter.is_empty() || quoter.is_quoted() {
-                self.quote(value)
-            } else {
-                self.create_quoter(value.into()).quote()
-            }
-        }
-    }
-
-    // A single-quoted string is literal, and a doubled quote is its only escape.
-    // PowerShell also accepts the Unicode single quotation marks as quotes, so
-    // those are doubled as well, otherwise they would end the string.
-    // https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_quoting_rules#single-quoted-strings
-    fn quote_literal(value: &str) -> String {
+    /// Format a double-quoted string, in which variables and subexpressions expand.
+    /// The escape character and quotes are doubled, including the Unicode double
+    /// quotation marks, which PowerShell also accepts as quotes.
+    /// https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_quoting_rules
+    fn quote_expandable(value: &str) -> String {
         let mut output = String::with_capacity(value.len() + 2);
 
-        output.push('\'');
+        output.push('"');
 
         for ch in value.chars() {
-            if matches!(ch, '\'' | '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}') {
+            if matches!(ch, '`' | '"' | '\u{201C}' | '\u{201D}' | '\u{201E}') {
                 output.push(ch);
             }
 
             output.push(ch);
         }
 
-        output.push('\'');
+        output.push('"');
         output
+    }
+
+    fn format_env_value(&self, value: &str) -> String {
+        if get_env_var_regex().is_match(value) {
+            Self::quote_expandable(&self.replace_env(value))
+        } else {
+            // PowerShell parses the right side of an assignment as a pipeline,
+            // so a value is always quoted, or a bareword would run as a command
+            self.create_quoter(value.into()).quote()
+        }
     }
 }
 
@@ -192,7 +179,13 @@ impl Shell for PowerShell {
         };
 
         // https://learn.microsoft.com/en-us/powershell/module/microsoft.powershell.core/about/about_quoting_rules
+        // A single quote is escaped by doubling it, and PowerShell also accepts
+        // the Unicode single quotation marks as quotes
         options.replacements.insert('\'', "''");
+        options.replacements.insert('\u{2018}', "\u{2018}\u{2018}");
+        options.replacements.insert('\u{2019}', "\u{2019}\u{2019}");
+        options.replacements.insert('\u{201A}', "\u{201A}\u{201A}");
+        options.replacements.insert('\u{201B}', "\u{201B}\u{201B}");
         options.replacements_expansion.insert('"', "\"\"");
 
         Quoter::new(data, options)
@@ -268,27 +261,6 @@ impl Shell for PowerShell {
                 )
             }
         }
-    }
-
-    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
-        format!(
-            "$env:{} = {};",
-            get_env_key_native(key),
-            Self::quote_literal(value)
-        )
-    }
-
-    fn format_path_set_literal(&self, paths: &[String]) -> String {
-        let mut value = format!("$env:{} = @(\n", get_env_key_native("PATH"));
-
-        for path in paths {
-            value.push_str("  ");
-            value.push_str(&Self::quote_literal(path));
-            value.push('\n');
-        }
-
-        value.push_str(") -join [IO.PATH]::PathSeparator;");
-        value
     }
 
     // Windows PowerShell 5.1 lacks `LocationChangedAction` (added in

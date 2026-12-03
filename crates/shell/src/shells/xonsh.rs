@@ -54,28 +54,6 @@ impl Xonsh {
             }
         }
     }
-
-    /// Format a plain Python string, in which nothing is expanded.
-    fn quote_literal(value: &str) -> String {
-        let mut output = String::with_capacity(value.len() + 2);
-
-        output.push('"');
-
-        for ch in value.chars() {
-            match ch {
-                '\0' => output.push_str("\\x00"),
-                '\t' => output.push_str("\\t"),
-                '\n' => output.push_str("\\n"),
-                '\r' => output.push_str("\\r"),
-                '"' => output.push_str("\\\""),
-                '\\' => output.push_str("\\\\"),
-                _ => output.push(ch),
-            }
-        }
-
-        output.push('"');
-        output
-    }
 }
 
 // https://xon.sh/bash_to_xsh.html
@@ -147,20 +125,6 @@ impl Shell for Xonsh {
                 format!("${{...}}.pop(\"{key}\", None)")
             }
         }
-    }
-
-    fn format_env_set_literal(&self, key: &str, value: &str) -> String {
-        format!("${key} = {}", Self::quote_literal(value))
-    }
-
-    fn format_path_set_literal(&self, paths: &[String]) -> String {
-        let value = paths
-            .iter()
-            .map(|path| Self::quote_literal(path))
-            .collect::<Vec<_>>()
-            .join(", ");
-
-        format!("$PATH = [{value}]")
     }
 
     // https://xon.sh/events.html
