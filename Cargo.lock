@@ -3227,7 +3227,7 @@ dependencies = [
 
 [[package]]
 name = "starbase_archive"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "binstall-tar",
  "bzip2",
