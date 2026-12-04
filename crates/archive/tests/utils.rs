@@ -165,6 +165,33 @@ macro_rules! generate_tests {
         }
 
         #[test]
+        fn file_with_prefix_that_doesnt_match_when_unpacked() {
+            let sandbox = create_sandbox("archives");
+
+            // Pack
+            let input = sandbox.path();
+            let archive = sandbox.path().join($filename);
+
+            let mut archiver = Archiver::new(input, &archive);
+            archiver.add_source_file("file.txt", None);
+            archiver.pack($packer).unwrap();
+
+            // Unpack
+            let output = sandbox.path().join("out");
+
+            let mut archiver = Archiver::new(&output, &archive);
+            archiver.set_prefix("missing/prefix");
+            archiver.unpack($unpacker).unwrap();
+
+            // Paths are kept as-is
+            assert!(output.join("file.txt").exists());
+            assert!(file_contents_match(
+                &input.join("file.txt"),
+                &output.join("file.txt")
+            ));
+        }
+
+        #[test]
         fn file_with_star_prefix_thats_removed_when_unpacked() {
             let sandbox = create_sandbox("archives");
 

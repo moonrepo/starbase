@@ -1,10 +1,10 @@
 use crate::archive::{ArchivePacker, ArchiveUnpacker};
 use crate::archive_error::ArchiveError;
-use crate::helpers::{escapes_via_symlink, join_file_name, strip_path_prefix};
+use crate::helpers::{escapes_via_symlink, get_unpacked_mode, join_file_name, strip_path_prefix};
 use starbase_utils::fs::{self, FsError};
 use std::io::{self, Read, Seek, Write};
 use std::path::{Path, PathBuf};
-use tracing::{instrument, trace};
+use tracing::{debug, instrument, trace};
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
@@ -124,6 +124,10 @@ impl<W: Write + Seek> ArchivePacker for ZipPacker<W> {
     }
 }
 
+// The longest symlink target that's read from an entry (`PATH_MAX` on Linux).
+#[cfg(unix)]
+const MAX_SYMLINK_TARGET_LEN: u64 = 4096;
+
 /// Opens zip archives by reading from the provided stream. The stream
 /// must be seekable, since the format ends with a central directory.
 pub struct ZipUnpacker<R: Read + Seek> {
@@ -152,6 +156,7 @@ impl<R: Read + Seek> ArchiveUnpacker for ZipUnpacker<R> {
         trace!(output_dir = ?self.output_dir, "Unpacking zip");
 
         let mut count = 0;
+        let mut matched_prefix = false;
 
         for i in 0..self.archive.len() {
             let mut file = self
@@ -171,6 +176,7 @@ impl<R: Read + Seek> ArchiveUnpacker for ZipUnpacker<R> {
                 && let Some(suffix) = strip_path_prefix(&path, prefix)
             {
                 path = suffix.to_owned();
+                matched_prefix = true;
             }
 
             let output_path = self.output_dir.join(&path);
@@ -200,7 +206,59 @@ impl<R: Read + Seek> ArchiveUnpacker for ZipUnpacker<R> {
                 // mode to 0o755 would mark every file from a mode-less (e.g.
                 // Windows-created) zip as executable.
                 if let Some(mode) = file.unix_mode() {
-                    fs::update_perms(&output_path, Some(mode))?;
+                    fs::update_perms(&output_path, Some(get_unpacked_mode(mode)))?;
+                }
+            }
+
+            // If a symlink, recreate it, as long as it points within the output dir
+            if file.is_symlink() {
+                #[cfg(unix)]
+                {
+                    use crate::helpers::is_safe_symlink_target;
+                    use std::ffi::OsStr;
+                    use std::os::unix::ffi::OsStrExt;
+
+                    // The entry's contents are the link's target
+                    let mut target = vec![];
+
+                    (&mut file)
+                        .take(MAX_SYMLINK_TARGET_LEN + 1)
+                        .read_to_end(&mut target)
+                        .map_err(|error| ZipError::ExtractFailure {
+                            source: output_path.to_path_buf(),
+                            error: Box::new(error),
+                        })?;
+
+                    let target = Path::new(OsStr::from_bytes(&target));
+
+                    if target.as_os_str().len() > MAX_SYMLINK_TARGET_LEN as usize
+                        || !is_safe_symlink_target(&path, target)
+                    {
+                        trace!(source = ?path, target = ?target, "Skipping symlink that would point outside the output directory");
+                        continue;
+                    }
+
+                    // Overwrite a file unpacked from an earlier entry
+                    fs::remove_file(&output_path)?;
+
+                    if let Some(parent_dir) = output_path.parent() {
+                        fs::create_dir_all(parent_dir)?;
+                    }
+
+                    std::os::unix::fs::symlink(target, &output_path).map_err(|error| {
+                        FsError::Create {
+                            path: output_path.to_path_buf(),
+                            error: Box::new(error),
+                        }
+                    })?;
+                }
+
+                // Creating symlinks on Windows requires elevated privileges
+                // or developer mode, so skip them like before
+                #[cfg(not(unix))]
+                {
+                    trace!(source = ?path, "Skipping symlink, as they're only unpacked on Unix");
+                    continue;
                 }
             }
 
@@ -208,6 +266,12 @@ impl<R: Read + Seek> ArchiveUnpacker for ZipUnpacker<R> {
         }
 
         trace!("Unpacked {count} files");
+
+        if !prefix.is_empty() && !matched_prefix && count > 0 {
+            debug!(
+                "None of the archive's entries are within the prefix {prefix}, so their paths were not stripped"
+            );
+        }
 
         Ok(self.output_dir)
     }

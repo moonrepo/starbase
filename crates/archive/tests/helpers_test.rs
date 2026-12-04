@@ -1,6 +1,7 @@
 use starbase_archive::{
     escapes_via_symlink, get_full_file_extension, get_supported_archive_extensions,
-    is_supported_archive_extension, join_file_name, strip_compression_suffix, strip_path_prefix,
+    get_unpacked_mode, is_safe_symlink_target, is_supported_archive_extension, join_file_name,
+    strip_compression_suffix, strip_path_prefix,
 };
 use std::fs;
 use std::path::Path;
@@ -400,5 +401,80 @@ mod strip_path_prefix_tests {
             strip_path_prefix(Path::new("some/file.txt"), "some/"),
             Some(Path::new("file.txt"))
         );
+    }
+}
+
+mod unpacked_mode {
+    use super::*;
+
+    #[test]
+    fn removes_group_and_other_write_access() {
+        assert_eq!(get_unpacked_mode(0o777), 0o755);
+        assert_eq!(get_unpacked_mode(0o666), 0o644);
+        assert_eq!(get_unpacked_mode(0o775), 0o755);
+    }
+
+    #[test]
+    fn keeps_other_permission_bits() {
+        assert_eq!(get_unpacked_mode(0o755), 0o755);
+        assert_eq!(get_unpacked_mode(0o644), 0o644);
+        assert_eq!(get_unpacked_mode(0o700), 0o700);
+        assert_eq!(get_unpacked_mode(0o400), 0o400);
+    }
+
+    #[test]
+    fn removes_special_and_file_type_bits() {
+        assert_eq!(get_unpacked_mode(0o4755), 0o755);
+        assert_eq!(get_unpacked_mode(0o2755), 0o755);
+        assert_eq!(get_unpacked_mode(0o1777), 0o755);
+        assert_eq!(get_unpacked_mode(0o100644), 0o644);
+    }
+}
+
+mod safe_symlink_target {
+    use super::*;
+
+    fn is_safe(link: &str, target: &str) -> bool {
+        is_safe_symlink_target(Path::new(link), Path::new(target))
+    }
+
+    #[test]
+    fn allows_targets_within_the_root() {
+        assert!(is_safe("bin/tool", "../lib/cli.js"));
+        assert!(is_safe("bin/tool", "tool-1.0"));
+        assert!(is_safe("bin/tool", "./tool-1.0"));
+        assert!(is_safe("a/b/c/link", "../../../file"));
+        assert!(is_safe("link", "dir/file"));
+    }
+
+    #[test]
+    fn rejects_absolute_targets() {
+        assert!(!is_safe("bin/tool", "/usr/bin/tool"));
+        assert!(!is_safe("link", "/"));
+    }
+
+    #[test]
+    fn rejects_targets_above_the_root() {
+        assert!(!is_safe("link", ".."));
+        assert!(!is_safe("link", "../file"));
+        assert!(!is_safe("bin/tool", "../../file"));
+        assert!(!is_safe("a/b/link", "./../../../file"));
+    }
+
+    #[test]
+    fn rejects_parent_dirs_after_normal_components() {
+        assert!(!is_safe("a/b/link", "dir/../file"));
+        assert!(!is_safe("a/b/link", "../dir/../file"));
+    }
+
+    #[test]
+    fn rejects_empty_targets() {
+        assert!(!is_safe("link", ""));
+    }
+
+    #[test]
+    fn counts_parent_dirs_in_the_link_path() {
+        assert!(!is_safe("a/../link", "../file"));
+        assert!(is_safe("a/../b/link", "../file"));
     }
 }

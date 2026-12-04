@@ -3,7 +3,7 @@ use starbase_utils::fs;
 use std::env;
 use std::ffi::OsStr;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use tracing::trace;
@@ -61,6 +61,62 @@ pub fn escapes_via_symlink(root: &Path, target: &Path) -> bool {
     }
 
     false
+}
+
+/// Permission bits removed from every unpacked file and directory: write
+/// access for the group and others, so that other users can't modify what
+/// was unpacked (like executables that will be run later).
+pub const UNPACKED_MODE_MASK: u32 = 0o022;
+
+/// Return the mode to apply to an unpacked file or directory. Only the
+/// permission bits are kept (no setuid, setgid, or sticky bits), without
+/// the bits in [`UNPACKED_MODE_MASK`].
+pub fn get_unpacked_mode(mode: u32) -> u32 {
+    mode & 0o777 & !UNPACKED_MODE_MASK
+}
+
+/// Returns `true` if a symlink at `link` (relative to the output directory)
+/// that points to `target` resolves within the output directory.
+///
+/// The target must be relative, and may only climb with `..` components at
+/// its start, and never above the output directory. A `..` after a normal
+/// component is rejected, since that component may itself be a symlink
+/// (planted by another entry), whose parent is somewhere else entirely.
+pub fn is_safe_symlink_target(link: &Path, target: &Path) -> bool {
+    if target.as_os_str().is_empty() {
+        return false;
+    }
+
+    let mut depth: usize = 0;
+
+    if let Some(parent) = link.parent() {
+        for component in parent.components() {
+            match component {
+                Component::Normal(_) => depth += 1,
+                Component::ParentDir => depth = depth.saturating_sub(1),
+                _ => {}
+            };
+        }
+    }
+
+    let mut descended = false;
+
+    for component in target.components() {
+        match component {
+            Component::Prefix(_) | Component::RootDir => return false,
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if descended || depth == 0 {
+                    return false;
+                }
+
+                depth -= 1;
+            }
+            Component::Normal(_) => descended = true,
+        };
+    }
+
+    true
 }
 
 /// Join a file name from a list of parts, removing any empty parts.
