@@ -1,5 +1,5 @@
 use reflink_copy::reflink_or_copy;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::fmt::Debug;
 use std::fs::{self, DirEntry, File, FileType, OpenOptions};
 use std::io::{ErrorKind, Seek, SeekFrom, Write};
@@ -218,8 +218,24 @@ pub fn file_name<T: AsRef<Path>>(path: T) -> String {
     path.as_ref()
         .file_name()
         .and_then(|name| name.to_str())
-        .unwrap_or("<unknown>")
+        .unwrap_or("unknown")
         .to_owned()
+}
+
+/// Return a unique atomic name of a file or directory, or "unknown" if invalid UTF-8,
+/// or unknown path component.
+#[inline]
+pub fn file_name_atomic<T: AsRef<Path>>(path: T) -> String {
+    static TEMP_ID: AtomicUsize = AtomicUsize::new(0);
+
+    // The temporary file must be in the same directory as the destination,
+    // as renames across file systems are not supported
+    format!(
+        ".{}.{}.{}.tmp",
+        file_name(path),
+        std::process::id(),
+        TEMP_ID.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 /// Find a file with the provided name in the starting directory,
@@ -873,8 +889,6 @@ pub fn write_file_atomic<D: AsRef<[u8]>>(
     path: impl AsRef<Path> + Debug,
     data: D,
 ) -> Result<(), FsError> {
-    static TEMP_ID: AtomicUsize = AtomicUsize::new(0);
-
     let path = path.as_ref();
     let parent = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent,
@@ -883,17 +897,7 @@ pub fn write_file_atomic<D: AsRef<[u8]>>(
 
     create_dir_all(parent)?;
 
-    // The temporary file must be in the same directory as the destination,
-    // as renames across file systems are not supported
-    let mut temp_name = OsString::from(".");
-    temp_name.push(path.file_name().unwrap_or_default());
-    temp_name.push(format!(
-        ".{}.{}.tmp",
-        std::process::id(),
-        TEMP_ID.fetch_add(1, Ordering::Relaxed)
-    ));
-
-    let temp_path = parent.join(temp_name);
+    let temp_path = parent.join(file_name_atomic(path));
 
     trace!(file = ?path, temp_file = ?temp_path, "Writing file atomically");
 
