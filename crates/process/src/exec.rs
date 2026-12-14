@@ -26,6 +26,8 @@ impl<R: Reporter> Command<R> {
     /// Build the equivalent [`std::process::Command`], with the shell
     /// wrapping, environment, working directory, and lookup paths applied.
     pub fn create_sync_command(&self) -> miette::Result<StdCommand> {
+        let lookup_path = self.create_lookup_path()?;
+
         // When the command is wrapped in a shell, we need to create a single
         // string of the full command line with args quoted correctly, as
         // it's passed as a single argument to the shell: `bash -c "command line"`
@@ -57,7 +59,7 @@ impl<R: Reporter> Command<R> {
         // When the command is not in a shell, we can create a standard command
         // and pass the non-quoted args separately
         else {
-            let mut command = StdCommand::new(self.exe.as_os_str());
+            let mut command = self.create_program_command(lookup_path.as_deref());
 
             for arg in &self.args {
                 command.arg(&arg.value);
@@ -89,19 +91,75 @@ impl<R: Reporter> Command<R> {
         }
 
         // And lastly inherit lookup paths
-        let path_key = OsString::from("PATH");
-
-        if !self.env.contains_key(&path_key) && !self.paths.is_empty() {
-            let mut paths = self.paths.iter().map(PathBuf::from).collect::<Vec<_>>();
-
-            if let Some(path_value) = env::var_os(&path_key) {
-                paths.extend(env::split_paths(&path_value));
-            }
-
-            command.env(path_key, env::join_paths(paths).into_diagnostic()?);
+        if let Some(path) = lookup_path {
+            command.env("PATH", path);
         }
 
         Ok(command)
+    }
+
+    // The `PATH` to set for the child, with the lookup paths prepended to
+    // this process's own, unless the command sets `PATH` explicitly
+    fn create_lookup_path(&self) -> miette::Result<Option<OsString>> {
+        if self.paths.is_empty() || self.env.contains_key(OsStr::new("PATH")) {
+            return Ok(None);
+        }
+
+        let mut paths = self.paths.iter().map(PathBuf::from).collect::<Vec<_>>();
+
+        if let Some(path_value) = env::var_os("PATH") {
+            paths.extend(env::split_paths(&path_value));
+        }
+
+        env::join_paths(paths).map(Some).into_diagnostic()
+    }
+
+    // Create a command that runs the binary directly, without a shell. On
+    // Unix, the binary is resolved to the file that `execvp` would run, so
+    // that the standard library spawns it with `posix_spawn`. Otherwise it
+    // falls back to `fork` + `exec` when the child's `PATH` differs from
+    // this process's own, and a forked child of a multi-threaded process
+    // can crash before it executes the binary on macOS.
+    // https://github.com/moonrepo/moon/issues/2834
+    #[cfg(unix)]
+    fn create_program_command(&self, lookup_path: Option<&OsStr>) -> StdCommand {
+        use std::os::unix::process::CommandExt;
+
+        let program = self.exe.as_os_str();
+
+        // The `PATH` the child receives, when it's not this process's own
+        let child_path = match self.env.get(OsStr::new("PATH")) {
+            Some(Env::Set(value)) => Some(value.as_os_str()),
+            Some(Env::SetIfMissing(value)) if env::var_os("PATH").is_none() => {
+                Some(value.as_os_str())
+            }
+            Some(_) => None,
+            None => lookup_path,
+        };
+
+        match resolve_program(program, child_path, self.cwd.as_deref()) {
+            Some(resolved) => {
+                tracing::trace!(
+                    program = ?program,
+                    resolved = ?resolved,
+                    "Resolved program to an absolute path",
+                );
+
+                let mut command = StdCommand::new(resolved);
+
+                // Keep the name the program was given, like `execvp` does
+                command.arg0(program);
+                command
+            }
+            None => StdCommand::new(program),
+        }
+    }
+
+    // Windows has no `fork`, and the standard library already searches
+    // the child's `PATH` before spawning.
+    #[cfg(not(unix))]
+    fn create_program_command(&self, _lookup_path: Option<&OsStr>) -> StdCommand {
+        StdCommand::new(self.exe.as_os_str())
     }
 
     /// Build the equivalent [`tokio::process::Command`]. See
@@ -288,4 +346,54 @@ pub(crate) async fn with_timeout<F: Future>(
         Some(timeout) => tokio::time::timeout(timeout, exec).await.ok(),
         None => Some(exec.await),
     }
+}
+
+// Resolve a program to the absolute path of the file that `execvp` would
+// run in the child, or `None` to leave it as is. That's when the program
+// is already absolute, when the child inherits this process's `PATH` (which
+// `posix_spawnp` searches itself), or when it can't be found, so that
+// spawning fails with the same error as before.
+#[cfg(unix)]
+fn resolve_program(
+    program: &OsStr,
+    child_path: Option<&OsStr>,
+    cwd: Option<&OsStr>,
+) -> Option<PathBuf> {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::{Path, absolute};
+
+    if Path::new(program).is_absolute() {
+        return None;
+    }
+
+    // Relative paths, of the program or of a `PATH` entry, are relative to
+    // the child's working directory, as it changes directory before `exec`
+    let to_absolute = |path: &Path| match cwd {
+        Some(cwd) => absolute(Path::new(cwd).join(path)).ok(),
+        None => absolute(path).ok(),
+    };
+
+    // A program with a separator, like `./bin/tool`, isn't looked up through
+    // `PATH`. It only needs resolving with a working directory, as macOS
+    // can't spawn it relative to one.
+    if program.as_encoded_bytes().contains(&b'/') {
+        return cwd.and_then(|_| to_absolute(Path::new(program)));
+    }
+
+    // A bare program, like `node`, is looked up through `PATH`, in order.
+    // An empty entry is the working directory.
+    for dir in env::split_paths(child_path?) {
+        let Some(file) = to_absolute(&dir.join(program)) else {
+            continue;
+        };
+
+        if file
+            .metadata()
+            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+        {
+            return Some(file);
+        }
+    }
+
+    None
 }
