@@ -361,7 +361,7 @@ fn is_lock_current(path: &Path, file: &File) -> Result<bool, FsError> {
 
     // `DeletePending` covers classic delete semantics (FAT, network shares),
     // while a zero link count covers POSIX delete semantics (modern NTFS).
-    Ok(!info.DeletePending && info.NumberOfLinks > 0)
+    Ok(info.DeletePending == 0 && info.NumberOfLinks > 0)
 }
 
 /// On other platforms an open, locked file cannot be swapped out from under
