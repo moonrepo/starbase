@@ -45,7 +45,7 @@ pub fn Confirm<'a>(
     mut hooks: Hooks,
 ) -> impl Into<AnyElement<'a>> + use<'a> {
     let theme = hooks.use_context::<ConsoleTheme>();
-    let mut system = hooks.use_context_mut::<SystemContext>();
+    let system = hooks.use_context_mut::<SystemContext>();
     let mut focused = hooks.use_state(|| 0);
     let mut confirmed = hooks.use_state(|| false);
     let mut should_exit = hooks.use_state(|| false);

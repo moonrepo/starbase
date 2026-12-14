@@ -103,7 +103,7 @@ pub fn Select<'a>(
 ) -> impl Into<AnyElement<'a>> + use<'a> {
     let (_, height) = hooks.use_terminal_size();
     let theme = hooks.use_context::<ConsoleTheme>();
-    let mut system = hooks.use_context_mut::<SystemContext>();
+    let system = hooks.use_context_mut::<SystemContext>();
     let options = hooks.use_state(|| props.options.clone());
     let mut active_index = hooks.use_state(|| props.default_index.unwrap_or_default());
     let mut selected_index = hooks.use_state(|| {

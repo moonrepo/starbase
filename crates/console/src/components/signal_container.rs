@@ -18,7 +18,7 @@ pub fn SignalContainer<'a>(
     props: &mut SignalContainerProps<'a>,
     mut hooks: Hooks,
 ) -> impl Into<AnyElement<'a>> {
-    let mut system = hooks.use_context_mut::<SystemContext>();
+    let system = hooks.use_context_mut::<SystemContext>();
     let mut should_exit = hooks.use_state(|| false);
 
     hooks.use_terminal_events({
