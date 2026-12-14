@@ -1,5 +1,6 @@
 use super::input_field::*;
 use super::layout::Group;
+use super::styled_text::{Style, StyledText};
 use crate::theme::pick_symbol;
 use crate::ui::ConsoleTheme;
 use iocraft::prelude::*;
@@ -63,6 +64,7 @@ pub struct SelectProps<'a> {
     pub default_index: Option<usize>,
     pub default_indexes: Vec<usize>,
     pub description: Option<String>,
+    pub error: String,
     pub label: String,
     pub legend: bool,
     pub multiple: bool,
@@ -80,6 +82,7 @@ impl Default for SelectProps<'_> {
             default_index: None,
             default_indexes: vec![],
             description: None,
+            error: "No results".into(),
             label: "".into(),
             legend: true,
             multiple: false,
@@ -236,6 +239,15 @@ pub fn Select<'a>(
                     .collect::<Vec<_>>()
                     .join(", ")
             )
+        }
+        .into_any();
+    }
+
+    if options.read().is_empty() {
+        return element! {
+            View {
+                StyledText(style: Style::Failure, content: &props.error)
+            }
         }
         .into_any();
     }
