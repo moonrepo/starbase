@@ -1,3 +1,4 @@
+use crate::cache::Cache;
 use crate::command::Command;
 use crate::env::Env;
 use crate::exe::Executable;
@@ -15,7 +16,7 @@ use std::env;
 use std::ffi::{OsStr, OsString};
 use std::future::Future;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf, absolute, is_separator};
 use std::process::Command as StdCommand;
 use std::time::{Duration, Instant};
 use tokio::io::AsyncWriteExt;
@@ -114,17 +115,16 @@ impl<R: Reporter> Command<R> {
         env::join_paths(paths).map(Some).into_diagnostic()
     }
 
-    // Create a command that runs the binary directly, without a shell. On
-    // Unix, the binary is resolved to the file that `execvp` would run, so
-    // that the standard library spawns it with `posix_spawn`. Otherwise it
+    // Create a command that runs the binary directly, without a shell. The
+    // binary is resolved to the file that the standard library would run, so
+    // that the lookup is cached.
+    //
+    // On Unix, this also lets it spawn with `posix_spawn`. Otherwise it
     // falls back to `fork` + `exec` when the child's `PATH` differs from
     // this process's own, and a forked child of a multi-threaded process
     // can crash before it executes the binary on macOS.
     // https://github.com/moonrepo/moon/issues/2834
-    #[cfg(unix)]
     fn create_program_command(&self, lookup_path: Option<&OsStr>) -> StdCommand {
-        use std::os::unix::process::CommandExt;
-
         let program = self.exe.as_os_str();
 
         // The `PATH` the child receives, when it's not this process's own
@@ -139,21 +139,18 @@ impl<R: Reporter> Command<R> {
 
         match resolve_program(program, child_path, self.cwd.as_deref()) {
             Some(resolved) => {
+                #[cfg_attr(windows, allow(unused_mut))]
                 let mut command = StdCommand::new(resolved);
 
-                // Keep the name the program was given, like `execvp` does
-                command.arg0(program);
+                // Keep the name the program was given, like `execvp` does.
+                // Windows has no way to, so the child sees the full path.
+                #[cfg(unix)]
+                std::os::unix::process::CommandExt::arg0(&mut command, program);
+
                 command
             }
             None => StdCommand::new(program),
         }
-    }
-
-    // Windows has no `fork`, and the standard library already searches
-    // the child's `PATH` before spawning.
-    #[cfg(not(unix))]
-    fn create_program_command(&self, _lookup_path: Option<&OsStr>) -> StdCommand {
-        StdCommand::new(self.exe.as_os_str())
     }
 
     /// Build the equivalent [`tokio::process::Command`]. See
@@ -342,55 +339,79 @@ pub(crate) async fn with_timeout<F: Future>(
     }
 }
 
-// Resolve a program to the absolute path of the file that `execvp` would
-// run in the child, or `None` to leave it as is. That's when the program
-// is already absolute, when the child inherits this process's `PATH` (which
-// `posix_spawnp` searches itself), or when it can't be found, so that
-// spawning fails with the same error as before.
+// Whether a `PATH` lookup would stop at this file
 #[cfg(unix)]
+fn is_program(file: &Path) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+
+    file.metadata()
+        .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
+}
+
+// The standard library accepts anything that exists, without following links
+#[cfg(not(unix))]
+fn is_program(file: &Path) -> bool {
+    file.symlink_metadata().is_ok()
+}
+
+// Resolve a program to the absolute path of the file that the standard
+// library would run in the child (through `execvp` on Unix), or `None` to
+// leave it as is. That's when the program is already absolute, when the
+// child inherits this process's `PATH` (which is searched when spawning), or
+// when it can't be found, so that spawning fails with the same error as
+// before. On Windows, the standard library then also searches the system
+// directories.
 fn resolve_program(
     program: &OsStr,
     child_path: Option<&OsStr>,
     cwd: Option<&OsStr>,
 ) -> Option<PathBuf> {
-    use crate::cache::Cache;
-    use std::os::unix::fs::PermissionsExt;
-    use std::path::{Path, absolute};
-
     if Path::new(program).is_absolute() {
         return None;
     }
 
     // Relative paths, of the program or of a `PATH` entry, are relative to
-    // the child's working directory, as it changes directory before `exec`
+    // the child's working directory, as it changes directory before `exec`.
+    // On Windows, they're relative to this process's own.
     let to_absolute = |path: &Path| match cwd {
-        Some(cwd) => absolute(Path::new(cwd).join(path)).ok(),
-        None => absolute(path).ok(),
+        Some(cwd) if cfg!(unix) => absolute(Path::new(cwd).join(path)).ok(),
+        _ => absolute(path).ok(),
     };
 
     // A program with a separator, like `./bin/tool`, isn't looked up through
     // `PATH`. It only needs resolving with a working directory, as macOS
     // can't spawn it relative to one.
-    if program.as_encoded_bytes().contains(&b'/') {
-        return cwd.and_then(|_| to_absolute(Path::new(program)));
+    if program
+        .as_encoded_bytes()
+        .iter()
+        .any(|byte| is_separator(*byte as char))
+    {
+        return cwd
+            .filter(|_| cfg!(unix))
+            .and_then(|_| to_absolute(Path::new(program)));
     }
 
     // A bare program, like `node`, is looked up through `PATH`, in order.
-    // An empty entry is the working directory.
+    // An empty entry is the working directory on Unix, and skipped on
+    // Windows, which also looks for an `.exe` when there's no extension.
     let child_path = child_path?;
     let cache = Cache::instance();
+    let mut name = program.to_os_string();
+
+    if cfg!(windows) && !name.as_encoded_bytes().contains(&b'.') {
+        name.push(".exe");
+    }
 
     let find = |use_cache: bool| {
         env::split_paths(child_path)
-            .filter_map(|dir| to_absolute(&dir.join(program)))
+            .filter(|dir| cfg!(unix) || !dir.as_os_str().is_empty())
+            .filter_map(|dir| to_absolute(&dir.join(&name)))
             .find(|file| {
                 if use_cache && cache.is_missing_exe(file) {
                     return false;
                 }
 
-                let found = file
-                    .metadata()
-                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+                let found = is_program(file);
 
                 if !found {
                     cache.set_missing_exe(file.clone());

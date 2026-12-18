@@ -1,26 +1,33 @@
-#![cfg(unix)]
-
 // A binary that runs without a shell is resolved to an absolute path when
-// the child's `PATH` differs from this process's own, so the standard
-// library can spawn it with `posix_spawn` instead of `fork` + `exec`.
+// the child's `PATH` differs from this process's own, so that the lookup is
+// cached. On Unix, the standard library can then also spawn it with
+// `posix_spawn` instead of `fork` + `exec`.
 // https://github.com/moonrepo/moon/issues/2834
 
 use starbase_console::{Console, EmptyReporter};
-use starbase_process::find_command_on_path;
 use starbase_sandbox::{Sandbox, create_empty_sandbox};
+use std::env::consts::EXE_SUFFIX;
 use std::ffi::OsString;
 use std::fs;
-use std::os::unix::fs::{PermissionsExt, symlink};
-use std::path::PathBuf;
+use std::path::{PathBuf, absolute};
 
 type Command = starbase_process::Command<EmptyReporter>;
 
-fn create_bin(sandbox: &Sandbox, name: &str, mode: u32) -> PathBuf {
-    sandbox.create_file(name, format!("#!/bin/sh\necho {name}\n"));
+// The mode only applies to Unix
+fn create_bin(sandbox: &Sandbox, name: &str, _mode: u32) -> PathBuf {
+    let file = format!("{name}{EXE_SUFFIX}");
 
-    let path = sandbox.path().join(name);
+    sandbox.create_file(&file, format!("#!/bin/sh\necho {name}\n"));
 
-    fs::set_permissions(&path, fs::Permissions::from_mode(mode)).unwrap();
+    // Use the same separators as resolved paths on Windows
+    let path = absolute(sandbox.path().join(file)).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        fs::set_permissions(&path, fs::Permissions::from_mode(_mode)).unwrap();
+    }
 
     path
 }
@@ -33,6 +40,7 @@ fn get_program(command: &Command) -> OsString {
         .to_os_string()
 }
 
+#[cfg(unix)]
 mod create_sync_command {
     use super::*;
 
@@ -287,6 +295,8 @@ mod cache {
         }
     }
 
+    // On Windows, they aren't relative to the working directory
+    #[cfg(unix)]
     #[test]
     fn doesnt_share_relative_dirs_between_working_dirs() {
         let sandbox = create_empty_sandbox();
@@ -336,8 +346,116 @@ mod cache {
     }
 }
 
+#[cfg(windows)]
+mod windows {
+    use super::*;
+
+    fn create_command(bin: &str, sandbox: &Sandbox) -> Command {
+        let mut command = Command::new(bin);
+        command.no_shell();
+        command.prepend_paths([sandbox.path().join("bin")]);
+        command.set_console(Console::new_testing());
+        command
+    }
+
+    #[test]
+    fn keeps_the_extension_of_a_binary() {
+        let sandbox = create_empty_sandbox();
+        sandbox.create_file("bin/tool.cmd", "");
+
+        assert_eq!(
+            get_program(&create_command("tool.cmd", &sandbox)),
+            absolute(sandbox.path().join("bin/tool.cmd")).unwrap()
+        );
+    }
+
+    #[test]
+    fn only_looks_for_an_exe_without_an_extension() {
+        let sandbox = create_empty_sandbox();
+        sandbox.create_file("bin/tool", "");
+        sandbox.create_file("bin/tool.cmd", "");
+
+        assert_eq!(get_program(&create_command("tool", &sandbox)), "tool");
+    }
+
+    #[test]
+    fn keeps_a_binary_with_a_separator() {
+        let sandbox = create_empty_sandbox();
+        create_bin(&sandbox, "bin/tool", 0o755);
+
+        for bin in ["bin/tool", "bin\\tool", ".\\bin\\tool.exe"] {
+            let mut command = create_command(bin, &sandbox);
+            command.cwd(sandbox.path());
+
+            assert_eq!(get_program(&command), bin);
+        }
+    }
+
+    #[test]
+    fn doesnt_resolve_relative_lookup_paths_against_the_working_dir() {
+        let sandbox = create_empty_sandbox();
+        create_bin(&sandbox, "bin/tool", 0o755);
+
+        let mut command = Command::new("tool");
+        command
+            .no_shell()
+            .cwd(sandbox.path())
+            .prepend_paths(["bin"]);
+
+        assert_eq!(get_program(&command), "tool");
+    }
+
+    #[tokio::test]
+    async fn runs_an_exe_from_lookup_paths() {
+        let sandbox = create_empty_sandbox();
+        let bin = create_bin(&sandbox, "bin/tool", 0o755);
+        let system_dir = PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32");
+
+        fs::copy(system_dir.join("hostname.exe"), bin).unwrap();
+
+        let output = create_command("tool", &sandbox)
+            .exec_capture_output()
+            .await
+            .unwrap();
+
+        assert!(!output.stdout_trimmed().is_empty());
+    }
+
+    #[tokio::test]
+    async fn runs_a_batch_file_from_lookup_paths() {
+        let sandbox = create_empty_sandbox();
+        sandbox.create_file("bin/tool.cmd", "@echo off\r\necho found %1\r\n");
+
+        let output = create_command("tool.cmd", &sandbox)
+            .arg("it")
+            .exec_capture_output()
+            .await
+            .unwrap();
+
+        assert_eq!(output.stdout_trimmed(), "found it");
+    }
+
+    #[tokio::test]
+    async fn runs_a_system_binary_that_isnt_on_the_path() {
+        let sandbox = create_empty_sandbox();
+
+        // The standard library searches the system directories itself
+        let mut command = create_command("hostname", &sandbox);
+        command.env("PATH", sandbox.path());
+
+        assert_eq!(get_program(&command), "hostname");
+
+        let output = command.exec_capture_output().await.unwrap();
+
+        assert!(!output.stdout_trimmed().is_empty());
+    }
+}
+
+#[cfg(unix)]
 mod exec {
     use super::*;
+    use starbase_process::find_command_on_path;
+    use std::os::unix::fs::symlink;
 
     fn create_command(bin: &str, sandbox: &Sandbox) -> Command {
         let mut command = Command::new(bin);
