@@ -88,11 +88,13 @@ fn setup(case: &Case) -> (Sandbox, String) {
     ]
     .join("\n\n");
 
-    sandbox.create_file(format!("hook.{}", case.extension), &hook);
-
     // Every file a test evaluates ends by reporting, so the evaluation can be
     // acknowledged (and retried) like any other step — a busy line editor
     // silently drops typed input, so an unacknowledged send may never run
+    sandbox.create_file(
+        format!("hook.{}", case.extension),
+        format!("{hook}\nsh {root}/report.sh HOOK\n"),
+    );
     sandbox.create_file(
         format!("unhook.{}", case.extension),
         format!(
@@ -162,7 +164,10 @@ fn run_case(case: Case) {
     // Sourcing alone activates in a shell with a prompt trigger, since the
     // next prompt fires before anything else can run
     if let Some(evaluate) = case.evaluate {
-        session.send(&evaluate(&format!("{root}/hook.{}", case.extension)));
+        session.sync(
+            &evaluate(&format!("{root}/hook.{}", case.extension)),
+            "HOOK ok",
+        );
     }
 
     let output = session.sync(&report("S1"), "S1 ok");
@@ -204,9 +209,10 @@ fn run_case(case: Case) {
 
     // Deactivating reports on the same line, since the trigger stays
     // registered and the next prompt would activate over the top of it
-    session.send(&format!("{} ; {}", case.deactivate_call, report("S4")));
-
-    let output = session.sync(&report("S5"), "S5 ok");
+    let output = session.sync(
+        &format!("{} ; {}", case.deactivate_call, report("S4")),
+        "S4 ok",
+    );
     let expected = if case.defers_statements {
         // Nu stages the statements for the next prompt rather than applying
         // them where the function ran
@@ -216,6 +222,8 @@ fn run_case(case: Case) {
     };
 
     assert_eq!(reported(&output, "S4"), expected, "{}", case.shell);
+
+    session.sync(&report("S5"), "S5 ok");
 
     // Deactivating does not unregister anything, so once the prompts settle a
     // prompt-triggered shell is active again. That includes nu, one prompt
