@@ -13,7 +13,6 @@ use tracing_subscriber::{
     registry::LookupSpan,
 };
 
-pub(crate) static LAST_HOUR: AtomicU8 = AtomicU8::new(0);
 pub(crate) static TEST_ENV: AtomicBool = AtomicBool::new(false);
 
 struct FieldVisitor<'writer> {
@@ -59,7 +58,19 @@ impl<'writer> FormatFields<'writer> for FieldFormatter {
 }
 
 pub struct EventFormatter {
-    pub show_spans: bool,
+    show_spans: bool,
+    // Each output has its own, so that they all include the date
+    last_hour: AtomicU8,
+}
+
+impl EventFormatter {
+    pub fn new(show_spans: bool) -> Self {
+        Self {
+            show_spans,
+            // Not a real hour, so that the first line always has the date
+            last_hour: AtomicU8::new(u8::MAX),
+        }
+    }
 }
 
 impl FormatTime for EventFormatter {
@@ -68,10 +79,10 @@ impl FormatTime for EventFormatter {
         let current_timestamp = Local::now();
         let current_hour = current_timestamp.hour() as u8;
 
-        if current_hour == LAST_HOUR.load(Ordering::Acquire) {
+        if current_hour == self.last_hour.load(Ordering::Acquire) {
             date_format = "%H:%M:%S%.3f";
         } else {
-            LAST_HOUR.store(current_hour, Ordering::Release);
+            self.last_hour.store(current_hour, Ordering::Release);
         }
 
         write!(
@@ -137,5 +148,32 @@ where
         ctx.format_fields(writer.by_ref(), event)?;
 
         writeln!(writer)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn format_time(formatter: &EventFormatter) -> String {
+        let mut output = String::new();
+
+        formatter
+            .format_time(&mut fmt::format::Writer::new(&mut output))
+            .unwrap();
+
+        output
+    }
+
+    #[test]
+    fn each_output_starts_with_the_date() {
+        let stderr = EventFormatter::new(false);
+        let log_file = EventFormatter::new(false);
+        let date = Local::now().format("%Y-%m-%d").to_string();
+
+        for formatter in [&stderr, &log_file] {
+            assert!(format_time(formatter).contains(&date));
+            assert!(!format_time(formatter).contains(&date));
+        }
     }
 }
