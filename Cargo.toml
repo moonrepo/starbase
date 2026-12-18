@@ -40,10 +40,3 @@ tokio = { version = "1.54.2", default-features = false, features = [
 ] }
 tracing = { version = "0.1.44" }
 windows-sys = { version = "0.101.0", default-features = false }
-
-# Temporary: for zz_tmp_lookup_bench_test.rs
-[profile.dev.package]
-saa = { opt-level = 3 }
-scc = { opt-level = 3 }
-sdd = { opt-level = 3 }
-starbase_process = { opt-level = 3 }
