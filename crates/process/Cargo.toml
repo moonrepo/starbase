@@ -1,6 +1,6 @@
 [package]
 name = "starbase_process"
-version = "0.4.3"
+version = "0.4.4"
 edition = "2024"
 license = "MIT"
 description = "Process utilities."
@@ -8,7 +8,7 @@ repository = "https://github.com/moonrepo/starbase"
 rust-version = "1.95.0"
 
 [dependencies]
-starbase_console = { version = "0.7.3", path = "../console" }
+starbase_console = { version = "0.7.4", path = "../console" }
 starbase_shell = { version = "0.14.8", path = "../shell" }
 starbase_styles = { version = "0.6.11", path = "../styles" }
 bytes = { workspace = true }
