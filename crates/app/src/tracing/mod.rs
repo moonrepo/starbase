@@ -202,9 +202,7 @@ pub fn setup_tracing(options: TracingOptions) -> TracingResult<TracingGuard> {
             .with_ansi(true)
             .with_target(true)
             .with_writer(io::stderr)
-            .event_format(EventFormatter {
-                show_spans: options.show_spans,
-            })
+            .event_format(EventFormatter::new(options.show_spans))
             .fmt_fields(FieldFormatter)
             .boxed()
     };
@@ -241,9 +239,7 @@ pub fn setup_tracing(options: TracingOptions) -> TracingResult<TracingGuard> {
                     .with_ansi(false)
                     .with_target(true)
                     .with_writer(file)
-                    .event_format(EventFormatter {
-                        show_spans: options.show_spans,
-                    })
+                    .event_format(EventFormatter::new(options.show_spans))
                     .fmt_fields(FieldFormatter),
             )
         } else {
