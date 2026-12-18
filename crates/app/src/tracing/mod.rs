@@ -113,7 +113,9 @@ pub struct TracingOptions {
     pub log_file: Option<PathBuf>,
     /// Settings for rotating old log files when [`TracingOptions::log_file`] is enabled.
     pub log_file_rotation: LogFileRotation,
-    /// Whether to output logs in NDJSON format.
+    /// Whether to write logs to stderr.
+    pub log_stderr: bool,
+    /// Whether to output logs in NDJSON format. Only applies to stderr.
     pub ndjson: bool,
     /// OpenTelemetry export settings. Requires the `otel` feature.
     #[cfg(feature = "otel")]
@@ -135,6 +137,7 @@ impl Default for TracingOptions {
             log_env: "STARBASE_LOG".into(),
             log_file: None,
             log_file_rotation: LogFileRotation::default(),
+            log_stderr: true,
             ndjson: false,
             #[cfg(feature = "otel")]
             otel: OtelOptions::default(),
@@ -219,7 +222,7 @@ pub fn setup_tracing(options: TracingOptions) -> TracingResult<TracingGuard> {
 
     let subscriber = tracing_subscriber::registry()
         .with(EnvFilter::new(filter))
-        .with(fmt_layer)
+        .with(options.log_stderr.then_some(fmt_layer))
         // Write to a log file
         .with(if let Some(log_file) = options.log_file {
             if let Some(dir) = log_file.parent() {
