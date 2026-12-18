@@ -1,24 +1,59 @@
 use crate::stream::ConsoleStreamType;
 use parking_lot::Mutex;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+const FLUSH_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Wakes [`flush_on_write`] when there's something to flush.
+#[derive(Clone)]
+pub(crate) struct FlushWaker {
+    /// Only changed while the buffer is locked.
+    pub awake: Arc<AtomicBool>,
+    pub sender: mpsc::Sender<bool>,
+}
+
+impl FlushWaker {
+    pub fn wake(&self, buffer: &[u8]) {
+        if !buffer.is_empty() && !self.awake.swap(true, Ordering::Relaxed) {
+            let _ = self.sender.send(false);
+        }
+    }
+}
 
 pub struct ConsoleBuffer {
     buffer: Arc<Mutex<Vec<u8>>>,
     stream: ConsoleStreamType,
+    waker: Option<FlushWaker>,
 }
 
 impl ConsoleBuffer {
     pub fn new(buffer: Arc<Mutex<Vec<u8>>>, stream: ConsoleStreamType) -> Self {
-        Self { buffer, stream }
+        Self {
+            buffer,
+            stream,
+            waker: None,
+        }
+    }
+
+    pub(crate) fn with_waker(mut self, waker: Option<FlushWaker>) -> Self {
+        self.waker = waker;
+        self
     }
 }
 
 impl Write for ConsoleBuffer {
     fn write(&mut self, data: &[u8]) -> io::Result<usize> {
-        self.buffer.lock().extend_from_slice(data);
+        let mut buffer = self.buffer.lock();
+
+        buffer.extend_from_slice(data);
+
+        if let Some(waker) = &self.waker {
+            waker.wake(&buffer);
+        }
 
         Ok(data.len())
     }
@@ -78,6 +113,51 @@ pub(crate) fn flush_into<W: Write>(buffer: &mut Vec<u8>, w: &mut W) -> io::Resul
     Ok(())
 }
 
+/// Flush what was written every 100ms, and sleep while there's nothing to flush.
+/// Receives `false` when something was written, and `true` to close.
+pub(crate) fn flush_on_write(
+    buffer: Arc<Mutex<Vec<u8>>>,
+    awake: Arc<AtomicBool>,
+    receiver: mpsc::Receiver<bool>,
+    mut flush: impl FnMut(&mut Vec<u8>) -> io::Result<()>,
+) {
+    let mut pending = false;
+
+    loop {
+        let mut closed = !pending && !matches!(receiver.recv(), Ok(false));
+
+        // Let more writes come in, so that they're flushed together
+        if !closed {
+            closed = matches!(
+                receiver.recv_timeout(FLUSH_INTERVAL),
+                Ok(true) | Err(mpsc::RecvTimeoutError::Disconnected)
+            );
+        }
+
+        let mut guard = buffer.lock();
+        let mut result = flush(&mut guard);
+
+        // Either the stream can't take more yet, or there was an error
+        pending = !guard.is_empty();
+        awake.store(pending, Ordering::Relaxed);
+        drop(guard);
+
+        if closed {
+            // Give a slow reader some time to make room
+            let deadline = Instant::now() + FLUSH_INTERVAL;
+
+            while result.is_ok() && !buffer.lock().is_empty() && Instant::now() < deadline {
+                sleep(FLUSH_INTERVAL / 20);
+                result = flush(&mut buffer.lock());
+            }
+
+            break;
+        }
+    }
+}
+
+/// Flush the buffer every 100ms, whether or not something was written.
+/// [`ConsoleStream`](crate::ConsoleStream) no longer uses this.
 pub fn flush_on_loop(
     buffer: Arc<Mutex<Vec<u8>>>,
     stream: ConsoleStreamType,
@@ -257,6 +337,97 @@ mod tests {
         flush_into(&mut buffer, &mut w).unwrap();
 
         assert!(buffer.is_empty());
+    }
+
+    #[test]
+    fn flush_on_write_retries_until_everything_fits() {
+        let mut w = MockWriter::new(vec![
+            Step::WroteN(2),
+            Step::WouldBlock,
+            Step::WouldBlock,
+            Step::WroteAll,
+        ]);
+        let buffer = Arc::new(Mutex::new(b"hello".to_vec()));
+        let buffer_clone = Arc::clone(&buffer);
+        let (tx, rx) = mpsc::channel();
+        let handle = std::thread::spawn(move || {
+            flush_on_write(buffer_clone, Default::default(), rx, |buffer| {
+                flush_into(buffer, &mut w)
+            });
+            w.sink
+        });
+
+        // Only woken once, and not closed until it's all written
+        tx.send(false).unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        while !buffer.lock().is_empty() {
+            assert!(Instant::now() < deadline, "never flushed");
+            sleep(Duration::from_millis(5));
+        }
+
+        drop(tx);
+
+        assert_eq!(handle.join().unwrap(), b"hello");
+    }
+
+    #[test]
+    fn flush_on_write_keeps_retrying_while_closing() {
+        let mut w = MockWriter::new(vec![
+            Step::WouldBlock,
+            Step::WroteN(2),
+            Step::WouldBlock,
+            Step::WroteAll,
+        ]);
+        let buffer = Arc::new(Mutex::new(b"hello".to_vec()));
+        let (tx, rx) = mpsc::channel();
+
+        tx.send(true).unwrap();
+        flush_on_write(buffer, Default::default(), rx, |buffer| {
+            flush_into(buffer, &mut w)
+        });
+
+        assert_eq!(w.sink, b"hello");
+    }
+
+    #[test]
+    fn flush_on_write_closes_when_nothing_is_reading() {
+        let mut w = MockWriter::always_wouldblock();
+        let buffer = Arc::new(Mutex::new(b"hello".to_vec()));
+        let (tx, rx) = mpsc::channel();
+
+        tx.send(true).unwrap();
+        flush_on_write(Arc::clone(&buffer), Default::default(), rx, |buffer| {
+            flush_into(buffer, &mut w)
+        });
+
+        assert_eq!(*buffer.lock(), b"hello");
+    }
+
+    // This is public, and buffers created outside of a stream don't wake
+    // anything, so it must keep finding writes by itself.
+    #[test]
+    fn flush_on_loop_doesnt_need_to_be_woken() {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let buffer_clone = Arc::clone(&buffer);
+        let (tx, rx) = mpsc::channel();
+        let handle =
+            std::thread::spawn(move || flush_on_loop(buffer_clone, ConsoleStreamType::Stderr, rx));
+
+        ConsoleBuffer::new(Arc::clone(&buffer), ConsoleStreamType::Stderr)
+            .write_all(b"\x1b[0m")
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        while !buffer.lock().is_empty() {
+            assert!(Instant::now() < deadline, "never flushed");
+            sleep(Duration::from_millis(5));
+        }
+
+        tx.send(true).unwrap();
+        handle.join().unwrap();
     }
 
     #[cfg(unix)]

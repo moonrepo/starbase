@@ -20,6 +20,7 @@ pub enum ConsoleStreamType {
 pub struct ConsoleStream {
     buffer: Arc<Mutex<Vec<u8>>>,
     channel: Option<mpsc::Sender<bool>>,
+    waker: Option<FlushWaker>,
 
     pub(crate) stream: ConsoleStreamType,
     pub(crate) closed: Arc<AtomicBool>,
@@ -33,16 +34,26 @@ impl ConsoleStream {
         let buffer = Arc::new(Mutex::new(Vec::new()));
         let buffer_clone = Arc::clone(&buffer);
         let (tx, rx) = mpsc::channel();
+        let awake = Arc::new(AtomicBool::new(false));
+        let awake_clone = Arc::clone(&awake);
 
-        // Every 100ms, flush the buffer
+        // Flush the buffer within 100ms of a write
         let handle = if with_handle {
-            Some(spawn(move || flush_on_loop(buffer_clone, stream, rx)))
+            Some(spawn(move || {
+                flush_on_write(buffer_clone, awake_clone, rx, |buffer| {
+                    flush(buffer, stream)
+                })
+            }))
         } else {
             None
         };
 
         Self {
             buffer,
+            waker: Some(FlushWaker {
+                awake,
+                sender: tx.clone(),
+            }),
             channel: Some(tx),
             closed: Arc::new(AtomicBool::new(false)),
             handle,
@@ -66,6 +77,7 @@ impl ConsoleStream {
         Self {
             buffer: Arc::new(Mutex::new(Vec::new())),
             channel: None,
+            waker: None,
             closed: Arc::new(AtomicBool::new(false)),
             stream,
             handle: None,
@@ -92,7 +104,7 @@ impl ConsoleStream {
     }
 
     pub fn buffer(&self) -> ConsoleBuffer {
-        ConsoleBuffer::new(self.buffer.clone(), self.stream)
+        ConsoleBuffer::new(self.buffer.clone(), self.stream).with_waker(self.waker.clone())
     }
 
     pub fn close(&self) -> Result<(), ConsoleError> {
@@ -143,12 +155,18 @@ impl ConsoleStream {
         // when its length grows too large
         else {
             let mut buffer = self.buffer.lock();
+            let mut result = op(&mut buffer);
 
-            op(&mut buffer).map_err(handle_error)?;
-
-            if buffer.len() >= 1024 {
-                flush(&mut buffer, self.stream).map_err(handle_error)?;
+            if result.is_ok() && buffer.len() >= 1024 {
+                result = flush(&mut buffer, self.stream);
             }
+
+            // Even when it failed, as some of it may have been written
+            if let Some(waker) = &self.waker {
+                waker.wake(&buffer);
+            }
+
+            result.map_err(handle_error)?;
         }
 
         Ok(())
@@ -208,6 +226,7 @@ impl Clone for ConsoleStream {
             stream: self.stream,
             quiet: self.quiet.clone(),
             test_mode: self.test_mode,
+            waker: self.waker.clone(),
             // Ignore for clones
             channel: None,
             handle: None,
@@ -224,5 +243,83 @@ impl fmt::Debug for ConsoleStream {
             .field("quiet", &self.quiet)
             .field("test_mode", &self.test_mode)
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Console, EmptyReporter};
+    use std::io::Write;
+    use std::thread::sleep;
+    use std::time::{Duration, Instant};
+
+    // Invisible, as it's written to the real stream
+    const DATA: &[u8] = b"\x1b[0m";
+
+    fn wait_until_flushed(buffer: &Mutex<Vec<u8>>) {
+        let deadline = Instant::now() + Duration::from_secs(5);
+
+        while !buffer.lock().is_empty() {
+            assert!(Instant::now() < deadline, "never flushed");
+            sleep(Duration::from_millis(5));
+        }
+    }
+
+    #[test]
+    fn every_way_to_write_is_flushed() {
+        let stream = ConsoleStream::new(ConsoleStreamType::Stderr);
+
+        // Each starts from an idle stream, so each has to wake it
+        stream.write(DATA).unwrap();
+        wait_until_flushed(&stream.buffer);
+
+        stream.clone().write(DATA).unwrap();
+        wait_until_flushed(&stream.buffer);
+
+        stream.buffer().write_all(DATA).unwrap();
+        wait_until_flushed(&stream.buffer);
+
+        stream.clone().buffer().write_all(DATA).unwrap();
+        wait_until_flushed(&stream.buffer);
+    }
+
+    #[test]
+    fn a_failed_write_is_flushed() {
+        let stream = ConsoleStream::new(ConsoleStreamType::Stderr);
+
+        stream
+            .write_raw(|buffer| {
+                buffer.extend_from_slice(DATA);
+                Err(io::Error::other("failed"))
+            })
+            .unwrap_err();
+
+        wait_until_flushed(&stream.buffer);
+    }
+
+    #[test]
+    fn flushes_and_stops_when_dropped_without_closing() {
+        let mut stream = ConsoleStream::new(ConsoleStreamType::Stderr);
+        let buffer = Arc::clone(&stream.buffer);
+        let handle = stream.handle.take().unwrap();
+
+        stream.write(DATA).unwrap();
+        drop(stream);
+        handle.join().unwrap();
+
+        assert!(buffer.lock().is_empty());
+    }
+
+    #[test]
+    fn closing_doesnt_wait_for_the_interval() {
+        let now = Instant::now();
+
+        for _ in 0..10 {
+            Console::<EmptyReporter>::new(false).close().unwrap();
+        }
+
+        // Would take a second if each one waited
+        assert!(now.elapsed() < Duration::from_millis(500));
     }
 }
