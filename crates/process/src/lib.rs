@@ -5,6 +5,7 @@
 //! group.
 
 mod arg;
+mod cache;
 mod command;
 mod env;
 mod exe;
@@ -15,7 +16,6 @@ mod exec_stream;
 mod exec_stream_capture;
 mod helpers;
 mod output;
-mod output_cache;
 mod process_error;
 mod process_set;
 mod shared_child;

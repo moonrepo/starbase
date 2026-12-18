@@ -1,7 +1,7 @@
+use crate::cache::Cache;
 use crate::command::Command;
 use crate::exec::with_timeout;
 use crate::output::Output;
-use crate::output_cache::OutputCache;
 use crate::process_error::ProcessError;
 use crate::process_set::ProcessSet;
 use bytes::Bytes;
@@ -80,9 +80,9 @@ impl<R: Reporter> Command<R> {
         }
 
         let key = self.get_output_cache_key("capture");
-        let cache = OutputCache::instance();
+        let cache = Cache::instance();
 
-        if let Some(output) = cache.get(&key).await {
+        if let Some(output) = cache.get_output(&key).await {
             return self.handle_cached_output(output);
         }
 
@@ -91,7 +91,7 @@ impl<R: Reporter> Command<R> {
 
         // A run ended by a signal, such as a shutdown, may be cut short
         if output.exit.signal().is_none() {
-            cache.put(key, output.clone()).await;
+            cache.set_output(key, output.clone()).await;
         }
 
         Ok(output)

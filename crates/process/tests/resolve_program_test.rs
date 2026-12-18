@@ -202,6 +202,140 @@ mod create_sync_command {
     }
 }
 
+// Files that don't exist, like `shared/tool`, are remembered for the whole
+// process, and skipped for every `PATH` that includes their directory.
+mod cache {
+    use super::*;
+
+    fn create_command(paths: &[PathBuf]) -> Command {
+        let mut command = Command::new("tool");
+        command.no_shell().prepend_paths(paths);
+        command
+    }
+
+    #[test]
+    fn skips_checked_dirs_across_lookup_paths() {
+        let sandbox = create_empty_sandbox();
+        let bin = create_bin(&sandbox, "last/tool", 0o755);
+
+        let get_program_for = |project: &str| {
+            get_program(&create_command(&[
+                sandbox.path().join(project),
+                sandbox.path().join("shared"),
+                sandbox.path().join("last"),
+            ]))
+        };
+
+        assert_eq!(get_program_for("a"), bin);
+
+        // Checking the shared directory again would find this one first
+        create_bin(&sandbox, "shared/tool", 0o755);
+
+        assert_eq!(get_program_for("b"), bin);
+
+        // But a directory that hasn't been checked is
+        let own = create_bin(&sandbox, "c/tool", 0o755);
+
+        assert_eq!(get_program_for("c"), own);
+    }
+
+    #[test]
+    fn checks_the_same_dirs_for_another_binary() {
+        let sandbox = create_empty_sandbox();
+        let paths = [sandbox.path().join("a"), sandbox.path().join("b")];
+        let tool = create_bin(&sandbox, "b/tool", 0o755);
+        let other = create_bin(&sandbox, "a/other", 0o755);
+        create_bin(&sandbox, "b/other", 0o755);
+
+        // Missing from `a`, which must not hide the other binary in it
+        assert_eq!(get_program(&create_command(&paths)), tool);
+
+        let mut command = create_command(&paths);
+        command.set_bin("other");
+
+        assert_eq!(get_program(&command), other);
+    }
+
+    #[test]
+    fn falls_back_when_a_resolved_binary_is_removed() {
+        let sandbox = create_empty_sandbox();
+        let paths = [sandbox.path().join("a"), sandbox.path().join("b")];
+        let first = create_bin(&sandbox, "a/tool", 0o755);
+        let second = create_bin(&sandbox, "b/tool", 0o755);
+
+        assert_eq!(get_program(&create_command(&paths)), first);
+
+        fs::remove_file(first).unwrap();
+
+        assert_eq!(get_program(&create_command(&paths)), second);
+    }
+
+    #[test]
+    fn doesnt_share_a_binary_between_lookup_paths() {
+        let sandbox = create_empty_sandbox();
+        let a = create_bin(&sandbox, "a/tool", 0o755);
+        let b = create_bin(&sandbox, "b/tool", 0o755);
+        let a_paths = [sandbox.path().join("a")];
+        let b_paths = [sandbox.path().join("b")];
+        let both_paths = [sandbox.path().join("b"), sandbox.path().join("a")];
+
+        // Twice, so that the second round reads from the cache
+        for _ in 0..2 {
+            assert_eq!(get_program(&create_command(&a_paths)), a);
+            assert_eq!(get_program(&create_command(&b_paths)), b);
+            assert_eq!(get_program(&create_command(&both_paths)), b);
+        }
+    }
+
+    #[test]
+    fn doesnt_share_relative_dirs_between_working_dirs() {
+        let sandbox = create_empty_sandbox();
+        let last = create_bin(&sandbox, "last/tool", 0o755);
+        let own = create_bin(&sandbox, "b/bin/tool", 0o755);
+
+        let get_program_in = |dir: &str| {
+            let mut command = create_command(&["bin".into(), sandbox.path().join("last")]);
+            command.cwd(sandbox.path().join(dir));
+
+            get_program(&command)
+        };
+
+        // Missing from `a/bin`, but not from `b/bin`
+        assert_eq!(get_program_in("a"), last);
+        assert_eq!(get_program_in("b"), own);
+    }
+
+    #[test]
+    fn doesnt_share_a_binary_with_an_inherited_or_removed_path() {
+        let sandbox = create_empty_sandbox();
+        let bin = create_bin(&sandbox, "bin/tool", 0o755);
+        let paths = [sandbox.path().join("bin")];
+
+        assert_eq!(get_program(&create_command(&paths)), bin);
+
+        let inherited = create_command(&[]);
+
+        assert_eq!(get_program(&inherited), "tool");
+
+        let mut removed = create_command(&paths);
+        removed.env_remove("PATH");
+
+        assert_eq!(get_program(&removed), "tool");
+    }
+
+    #[test]
+    fn finds_a_binary_installed_after_it_was_missing() {
+        let sandbox = create_empty_sandbox();
+        let paths = [sandbox.path().join("bin")];
+
+        assert_eq!(get_program(&create_command(&paths)), "tool");
+
+        let bin = create_bin(&sandbox, "bin/tool", 0o755);
+
+        assert_eq!(get_program(&create_command(&paths)), bin);
+    }
+}
+
 mod exec {
     use super::*;
 

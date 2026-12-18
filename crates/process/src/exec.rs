@@ -139,12 +139,6 @@ impl<R: Reporter> Command<R> {
 
         match resolve_program(program, child_path, self.cwd.as_deref()) {
             Some(resolved) => {
-                tracing::trace!(
-                    program = ?program,
-                    resolved = ?resolved,
-                    "Resolved program to an absolute path",
-                );
-
                 let mut command = StdCommand::new(resolved);
 
                 // Keep the name the program was given, like `execvp` does
@@ -359,6 +353,7 @@ fn resolve_program(
     child_path: Option<&OsStr>,
     cwd: Option<&OsStr>,
 ) -> Option<PathBuf> {
+    use crate::cache::Cache;
     use std::os::unix::fs::PermissionsExt;
     use std::path::{Path, absolute};
 
@@ -382,18 +377,38 @@ fn resolve_program(
 
     // A bare program, like `node`, is looked up through `PATH`, in order.
     // An empty entry is the working directory.
-    for dir in env::split_paths(child_path?) {
-        let Some(file) = to_absolute(&dir.join(program)) else {
-            continue;
-        };
+    let child_path = child_path?;
+    let cache = Cache::instance();
 
-        if file
-            .metadata()
-            .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
-        {
-            return Some(file);
-        }
-    }
+    let find = |use_cache: bool| {
+        env::split_paths(child_path)
+            .filter_map(|dir| to_absolute(&dir.join(program)))
+            .find(|file| {
+                if use_cache && cache.is_missing_exe(file) {
+                    return false;
+                }
 
-    None
+                let found = file
+                    .metadata()
+                    .is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0);
+
+                if !found {
+                    cache.set_missing_exe(file.clone());
+                }
+
+                found
+            })
+    };
+
+    // When it's not found, check every directory again, as it may have been
+    // installed since
+    let file = find(true).or_else(|| find(false))?;
+
+    tracing::trace!(
+        exe = ?program,
+        resolved = ?file,
+        "Resolved executable to an absolute path",
+    );
+
+    Some(file)
 }
