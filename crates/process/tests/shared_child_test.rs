@@ -406,6 +406,62 @@ mod wait_with_output {
     }
 
     #[tokio::test]
+    async fn closes_stdin_when_it_wasnt_taken() {
+        let child = SharedChild::new(
+            Command::new("cat")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap(),
+        );
+
+        let output =
+            tokio::time::timeout(std::time::Duration::from_secs(5), child.wait_with_output())
+                .await
+                .expect("the child is still waiting for input")
+                .unwrap();
+
+        assert!(output.success());
+    }
+
+    #[tokio::test]
+    async fn can_be_signalled_after_exiting_while_its_output_is_read() {
+        use std::time::Duration;
+        use tokio::time::{sleep, timeout};
+
+        // The background process keeps the pipes open after the shell exits
+        let child = spawn_printing("printf 'out'; sleep 5 & exit 7");
+        let waiter = child.clone();
+        let reading = tokio::spawn(async move { waiter.wait_with_output().await });
+
+        sleep(Duration::from_millis(200)).await;
+
+        // Nothing is left to signal, so this returns how it really ended
+        let exit = timeout(
+            Duration::from_secs(2),
+            child.kill_with_signal(SignalType::Terminate),
+        )
+        .await
+        .expect("waited on the output")
+        .unwrap();
+
+        assert!(matches!(exit, ChildExit::Completed(status) if status.code() == Some(7)));
+        assert!(!reading.is_finished());
+
+        child.stop_output();
+
+        let output = timeout(Duration::from_secs(2), reading)
+            .await
+            .expect("the output was never stopped")
+            .unwrap()
+            .unwrap();
+
+        assert_eq!(output.exit, exit);
+        assert_eq!(output.stdout.as_ref(), b"out");
+    }
+
+    #[tokio::test]
     async fn returns_empty_bytes_for_pipes_taken_elsewhere() {
         let child = spawn_printing("printf 'out'; printf 'err' 1>&2");
 

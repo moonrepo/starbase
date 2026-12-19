@@ -230,7 +230,7 @@ where
         };
 
         let mut output = vec![];
-        let mut buffer = [0; 8192];
+        let mut buffer = vec![0; 64 * 1024];
         let stopped = child.wait_till_output_stopped();
 
         tokio::pin!(stopped);

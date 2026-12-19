@@ -207,6 +207,17 @@ impl<R: Reporter> Command<R> {
     }
 
     pub(crate) fn pre_log_command(&self, child: &SharedChild) {
+        let console = self
+            .console
+            .as_ref()
+            .filter(|console| self.print_command && !console.out.is_quiet());
+        let should_log = enabled!(tracing::Level::DEBUG);
+
+        // Avoid all this overhead if we're not printing or logging
+        if console.is_none() && !should_log {
+            return;
+        }
+
         let root_dir = match &self.debug.root_dir_env_key {
             Some(base_key) => {
                 let key = OsString::from(base_key);
@@ -229,10 +240,7 @@ impl<R: Reporter> Command<R> {
         let working_dir = PathBuf::from(self.cwd.as_deref().unwrap_or(root_dir.as_os_str()));
 
         // Print the command line to the console
-        if let Some(console) = self.console.as_ref()
-            && self.print_command
-            && !console.out.is_quiet()
-        {
+        if let Some(console) = console {
             let command_line = self.get_command_line(false, false);
 
             let _ =
@@ -241,8 +249,7 @@ impl<R: Reporter> Command<R> {
                     .write_line(format_command_line(&command_line, &root_dir, &working_dir));
         }
 
-        // Avoid all this overhead if we're not logging
-        if !enabled!(tracing::Level::DEBUG) {
+        if !should_log {
             return;
         }
 

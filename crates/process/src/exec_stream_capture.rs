@@ -159,7 +159,7 @@ where
             return captured;
         };
 
-        let mut buf = [0u8; 8192];
+        let mut buf = vec![0; 64 * 1024];
         let mut at_line_start = true;
         let stopped = child.wait_till_output_stopped();
 
