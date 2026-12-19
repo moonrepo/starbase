@@ -1,8 +1,10 @@
 use crate::shell::os::is_executable;
 use crate::{shell_error::ShellError, shells::*};
-use std::ffi::OsStr;
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
+use std::sync::{LazyLock, RwLock};
 use std::{env, fmt};
 use tracing::{debug, instrument};
 
@@ -212,21 +214,45 @@ pub fn parse_shell_from_file_path<P: AsRef<Path>>(path: P) -> Option<ShellType> 
     ShellType::from_str(name.strip_prefix('-').unwrap_or(name)).ok()
 }
 
-fn find_executable(name: &str, path: &OsStr, skip_node_modules: bool) -> Option<PathBuf> {
+// Every wrapped command resolves its shell, and searching checks each directory
+// on `PATH`, so remember where a shell was last found, keyed by its name and path
+static RESOLVED_SHELLS: LazyLock<RwLock<HashMap<(String, OsString), PathBuf>>> =
+    LazyLock::new(Default::default);
+
+fn is_within_node_modules(dir: &Path) -> bool {
+    dir.components()
+        .any(|component| component.as_os_str() == "node_modules")
+}
+
+fn find_executable(name: &str, path: &OsStr) -> Option<PathBuf> {
     #[cfg(windows)]
-    let file = format!("{name}.exe");
+    let file = if name.ends_with(".exe") {
+        name.to_owned()
+    } else {
+        format!("{name}.exe")
+    };
 
     #[cfg(unix)]
     let file = name.to_owned();
 
+    if let Ok(shells) = RESOLVED_SHELLS.read()
+        && let Some(exe_path) = shells.get(&(file.clone(), path.to_owned()))
+    {
+        return Some(exe_path.to_owned());
+    }
+
     for dir in env::split_paths(path) {
-        if !dir.is_absolute() || skip_node_modules && is_within_node_modules(&dir) {
+        if !dir.is_absolute() || is_within_node_modules(&dir) {
             continue;
         }
 
         let exe_path = dir.join(&file);
 
         if exe_path.is_file() && is_executable(&exe_path) {
+            if let Ok(mut shells) = RESOLVED_SHELLS.write() {
+                shells.insert((file, path.to_owned()), exe_path.clone());
+            }
+
             return Some(exe_path);
         }
     }
@@ -234,35 +260,17 @@ fn find_executable(name: &str, path: &OsStr, skip_node_modules: bool) -> Option<
     None
 }
 
-fn is_within_node_modules(dir: &Path) -> bool {
-    dir.components()
-        .any(|component| component.as_os_str() == "node_modules")
-}
-
 /// Find the absolute path of an executable (without an extension) within
 /// the provided `PATH` value. Relative directories are skipped, as they
 /// resolve differently depending on the working directory.
-pub fn find_executable_in_path(name: &str, path: &OsStr) -> Option<PathBuf> {
-    find_executable(name, path, false)
+pub fn find_shell_in_path<T: AsRef<str>>(name: T, path: &OsStr) -> Option<PathBuf> {
+    find_executable(name.as_ref(), path)
 }
 
-/// Find the absolute path of a shell's executable (without an extension) within
-/// the provided `PATH` value, like [`find_executable_in_path`], but directories
-/// within `node_modules` are skipped. A package manager adds `node_modules/.bin`
-/// to `PATH` when running a script, where a dependency's binary with the same
-/// name as a shell, like `bash`, would otherwise be found before the shell.
-pub fn find_shell_in_path(name: &str, path: &OsStr) -> Option<PathBuf> {
-    find_executable(name, path, true)
-}
-
-/// Find the absolute path of the shell's executable on the current
-/// process's `PATH`, with [`find_shell_in_path`].
-pub fn find_shell_path(shell: ShellType) -> Option<PathBuf> {
-    find_shell_in_path(&shell.to_string(), &env::var_os("PATH")?)
-}
-
-pub fn find_shell_on_path(shell: ShellType) -> bool {
-    find_shell_path(shell).is_some()
+/// Find the absolute path of an executable within the system `PATH`.
+pub fn find_shell_on_path<T: AsRef<str>>(name: T) -> Option<PathBuf> {
+    let path = env::var_os("PATH").unwrap_or_default();
+    find_executable(name.as_ref(), &path)
 }
 
 #[cfg(unix)]
@@ -335,7 +343,7 @@ mod os {
     }
 
     pub fn detect_fallback() -> ShellType {
-        if find_shell_on_path(ShellType::Bash) {
+        if find_shell_on_path(ShellType::Bash.to_string()).is_some() {
             ShellType::Bash
         } else {
             ShellType::Sh
@@ -395,7 +403,7 @@ mod os {
     }
 
     pub fn detect_fallback() -> ShellType {
-        if find_shell_on_path(ShellType::Pwsh) {
+        if find_shell_on_path(ShellType::Pwsh.to_string()).is_some() {
             ShellType::Pwsh
         } else {
             ShellType::PowerShell
