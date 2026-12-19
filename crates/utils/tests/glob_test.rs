@@ -476,6 +476,28 @@ mod walk {
     }
 
     #[test]
+    fn returns_same_list_when_patterns_share_a_walk() {
+        let sandbox = create_traversal_sandbox();
+        let patterns = [
+            "packages/**/*.lock",
+            "**/*.json",
+            "packages/*/*.json",
+            "**/*.lock",
+            "packages/**/*.json",
+            "**/a/*",
+        ];
+
+        let shared = walk(sandbox.path(), patterns).unwrap();
+        let separate = patterns
+            .iter()
+            .flat_map(|pattern| walk(sandbox.path(), [pattern]).unwrap())
+            .collect::<Vec<_>>();
+
+        assert!(!shared.is_empty());
+        assert_eq!(shared, separate);
+    }
+
+    #[test]
     fn fast_and_slow_return_same_list() {
         let dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
 

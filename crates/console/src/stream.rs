@@ -8,6 +8,9 @@ use std::sync::{Arc, mpsc};
 use std::thread::{JoinHandle, spawn};
 use tracing::trace;
 
+/// Flush right away once this much has been written, instead of waiting.
+const FLUSH_SIZE: usize = 16 * 1024;
+
 #[derive(Clone, Copy, Debug, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
@@ -157,7 +160,7 @@ impl ConsoleStream {
             let mut buffer = self.buffer.lock();
             let mut result = op(&mut buffer);
 
-            if result.is_ok() && buffer.len() >= 1024 {
+            if result.is_ok() && buffer.len() >= FLUSH_SIZE {
                 result = flush(&mut buffer, self.stream);
             }
 

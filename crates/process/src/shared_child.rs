@@ -367,13 +367,19 @@ impl SharedChild {
             let mut process = self.inner.lock();
             let child = process.child();
 
+            // Waiting closes this too, but the child may be reading from it
+            drop(child.stdin.take());
+
             (child.stdout.take(), child.stderr.take())
         };
 
         let stdout_fut = read_to_end(self, &mut stdout_pipe);
         let stderr_fut = read_to_end(self, &mut stderr_pipe);
 
-        let (exit, stdout, stderr) = try_join!(self.wait(), stdout_fut, stderr_fut)?;
+        // Waiting checks whether the child has exited each time it's polled, so
+        // do it last, otherwise that also happens for every chunk of output
+        let (stdout, stderr) = try_join!(stdout_fut, stderr_fut)?;
+        let exit = self.wait().await?;
 
         drop(stdout_pipe);
         drop(stderr_pipe);

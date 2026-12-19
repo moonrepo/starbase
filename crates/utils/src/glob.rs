@@ -501,7 +501,6 @@ where
 {
     let base_dir = base_dir.as_ref();
     let instant = Instant::now();
-    let mut paths = vec![];
 
     trace!(dir = ?base_dir, globs = ?patterns, "Finding files");
 
@@ -524,8 +523,27 @@ where
             error: Box::new(error),
         })?;
 
-    for expression in &expressions {
-        let walker = create_glob(expression)?
+    let mut globs = vec![];
+    let mut trees = BTreeMap::<&str, Vec<usize>>::new();
+
+    // Patterns like `**/*.ts` and `**/*.md` would each read every directory, so walk
+    // them together. Those with a prefix, like `src/**/*.ts`, can't be, as wax applies
+    // negations relative to the prefix for directories that don't match the pattern.
+    for (index, expression) in expressions.iter().enumerate() {
+        let tree = if expression.starts_with("**/") {
+            "**"
+        } else {
+            expression
+        };
+
+        globs.push(create_glob(expression)?);
+        trees.entry(tree).or_default().push(index);
+    }
+
+    let mut matches = vec![vec![]; globs.len()];
+
+    for (tree, indexes) in trees {
+        let walker = create_glob(tree)?
             .walk_with_behavior(base_dir, LinkBehavior::ReadFile)
             .not(negations_set.clone())
             .map_err(|error| GlobError::Create {
@@ -533,24 +551,23 @@ where
                 error: Box::new(error),
             })?;
 
-        for entry in walker {
-            match entry {
-                Ok(e) => {
-                    // Reuse the file type already resolved during the walk
-                    // instead of re-stat-ing every returned path afterwards.
-                    if files_only && !e.file_type().is_file() {
-                        continue;
-                    }
+        // Entries that fail to be read, like a missing file, are skipped
+        for entry in walker.flatten() {
+            // Reuse the file type already resolved during the walk
+            // instead of re-stat-ing every returned path afterwards.
+            if files_only && !entry.file_type().is_file() {
+                continue;
+            }
 
-                    paths.push(e.into_path());
+            for index in &indexes {
+                if globs[*index].is_match(entry.root_relative_paths().1) {
+                    matches[*index].push(entry.path().to_path_buf());
                 }
-                Err(_) => {
-                    // Will crash if the file doesn't exist
-                    continue;
-                }
-            };
+            }
         }
     }
+
+    let paths = matches.into_iter().flatten().collect::<Vec<_>>();
 
     trace!(dir = ?base_dir, "Found {} in {:?}", paths.len(), instant.elapsed());
 

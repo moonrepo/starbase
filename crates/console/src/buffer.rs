@@ -70,8 +70,39 @@ pub fn flush(buffer: &mut Vec<u8>, stream: ConsoleStreamType) -> io::Result<()> 
 
     match stream {
         ConsoleStreamType::Stderr => flush_into(buffer, &mut io::stderr().lock()),
-        ConsoleStreamType::Stdout => flush_into(buffer, &mut io::stdout().lock()),
+        ConsoleStreamType::Stdout => flush_stdout(buffer),
     }
+}
+
+/// [`io::Stdout`] holds back everything after the last newline, so write to the
+/// file descriptor directly. Flushing it after each write isn't enough, as that
+/// would lose track of what's left when the write would block.
+#[cfg(unix)]
+fn flush_stdout(buffer: &mut Vec<u8>) -> io::Result<()> {
+    use std::fs::File;
+    use std::mem::ManuallyDrop;
+    use std::os::fd::{AsRawFd, FromRawFd};
+
+    let mut stdout = io::stdout().lock();
+
+    // Anything that was printed without a newline comes first
+    match stdout.flush() {
+        Err(e) if e.kind() == io::ErrorKind::WouldBlock => return Ok(()),
+        result => result?,
+    };
+
+    // SAFETY: The descriptor stays open, as the file is never dropped
+    let mut file = ManuallyDrop::new(unsafe { File::from_raw_fd(stdout.as_raw_fd()) });
+
+    flush_into(buffer, &mut *file)
+}
+
+#[cfg(not(unix))]
+fn flush_stdout(buffer: &mut Vec<u8>) -> io::Result<()> {
+    let mut stdout = io::stdout().lock();
+
+    flush_into(buffer, &mut stdout)?;
+    stdout.flush()
 }
 
 pub(crate) fn flush_into<W: Write>(buffer: &mut Vec<u8>, w: &mut W) -> io::Result<()> {
