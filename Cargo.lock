@@ -3298,7 +3298,7 @@ dependencies = [
 
 [[package]]
 name = "starbase_shell"
-version = "0.14.8"
+version = "0.14.9"
 dependencies = [
  "base64 0.23.1",
  "libc",
