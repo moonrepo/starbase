@@ -21,6 +21,30 @@ fn is_dumb_terminal() -> bool {
     env::var("TERM").is_ok_and(|value| value == "dumb")
 }
 
+/// `size()` runs `tput` twice when there's no terminal, so use the width
+/// that it would report instead.
+#[cfg(unix)]
+fn get_terminal_width() -> Option<u16> {
+    if let Ok(size) = crossterm::terminal::window_size() {
+        return Some(size.columns);
+    }
+
+    // Unknown without a `TERM`, like in CI environments
+    env::var_os("TERM")?;
+
+    Some(
+        env::var("COLUMNS")
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .unwrap_or(80),
+    )
+}
+
+#[cfg(not(unix))]
+fn get_terminal_width() -> Option<u16> {
+    crossterm::terminal::size().ok().map(|size| size.0)
+}
+
 /// Runs a render loop without touching the terminal, so that components
 /// still run to completion on streams that can't display them.
 struct HeadlessBackend;
@@ -88,11 +112,7 @@ impl ConsoleStream {
 
         theme.supports_color = env::var("NO_COLOR").is_err() && is_tty;
 
-        let width = if is_tty {
-            crossterm::terminal::size().ok().map(|size| size.0)
-        } else {
-            None
-        };
+        let width = if is_tty { get_terminal_width() } else { None };
 
         let canvas = element! {
             ContextProvider(value: Context::owned(RenderWidth(width.unwrap_or(0)))) {
