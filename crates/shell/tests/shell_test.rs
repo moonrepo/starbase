@@ -186,12 +186,9 @@ fn detects_a_shell_from_os() {
     assert!(ShellType::os_variants().contains(&ShellType::detect_with_fallback()));
 }
 
-mod resolve_shell_program {
+mod find_shell {
     use starbase_sandbox::create_empty_sandbox;
-    use starbase_shell::{
-        ShellType, find_executable_in_path, find_shell_in_path, find_shell_path,
-        resolve_shell_program,
-    };
+    use starbase_shell::{ShellType, find_shell_in_path, find_shell_on_path};
     use std::env::{self, consts::EXE_SUFFIX};
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -225,7 +222,7 @@ mod resolve_shell_program {
 
         let path = env::join_paths([a, b, c]).unwrap();
 
-        assert_eq!(find_executable_in_path("tool", &path), Some(expected));
+        assert_eq!(find_shell_in_path("tool", &path), Some(expected));
     }
 
     #[test]
@@ -233,7 +230,7 @@ mod resolve_shell_program {
         let sandbox = create_empty_sandbox();
         let path = env::join_paths([sandbox.path()]).unwrap();
 
-        assert_eq!(find_executable_in_path("tool", &path), None);
+        assert_eq!(find_shell_in_path("tool", &path), None);
     }
 
     #[cfg(unix)]
@@ -249,7 +246,7 @@ mod resolve_shell_program {
 
         let path = env::join_paths([a, b]).unwrap();
 
-        assert_eq!(find_executable_in_path("tool", &path), Some(expected));
+        assert_eq!(find_shell_in_path("tool", &path), Some(expected));
     }
 
     // Like a dependency's `bash` in a project's `node_modules/.bin`,
@@ -261,16 +258,13 @@ mod resolve_shell_program {
         let pkg_bin = sandbox.path().join("packages/a/node_modules/pkg/bin");
         let sys_dir = sandbox.path().join("sys");
 
-        let skipped = create_exe(&root_bin, "tool", "");
+        create_exe(&root_bin, "tool", "");
         create_exe(&pkg_bin, "tool", "");
         let expected = create_exe(&sys_dir, "tool", "");
 
         let path = env::join_paths([&root_bin, &pkg_bin, &sys_dir]).unwrap();
 
         assert_eq!(find_shell_in_path("tool", &path), Some(expected));
-
-        // Only when locating a shell
-        assert_eq!(find_executable_in_path("tool", &path), Some(skipped));
     }
 
     #[test]
@@ -285,12 +279,93 @@ mod resolve_shell_program {
         assert_eq!(find_shell_in_path("tool", &path), None);
     }
 
+    #[cfg(windows)]
     #[test]
-    fn falls_back_to_the_name_when_not_found() {
+    fn supports_names_with_an_extension() {
+        let sandbox = create_empty_sandbox();
+        let expected = create_exe(sandbox.path(), "tool", "");
+        let path = env::join_paths([sandbox.path()]).unwrap();
+
+        assert_eq!(find_shell_in_path("tool.exe", &path), Some(expected));
+    }
+
+    #[test]
+    fn remembers_where_a_shell_was_found() {
+        let sandbox = create_empty_sandbox();
+        let a = sandbox.path().join("a");
+        let b = sandbox.path().join("b");
+        let expected = create_exe(&b, "tool", "");
+        let path = env::join_paths([&a, &b]).unwrap();
+
+        assert_eq!(find_shell_in_path("tool", &path), Some(expected.clone()));
+
+        // Would be found first if the directories were searched again
+        create_exe(&a, "tool", "");
+
+        assert_eq!(find_shell_in_path("tool", &path), Some(expected));
+    }
+
+    #[test]
+    fn remembers_each_name_and_path_separately() {
+        let sandbox = create_empty_sandbox();
+        let a = sandbox.path().join("a");
+        let b = sandbox.path().join("b");
+        let a_tool = create_exe(&a, "tool", "");
+        let a_other = create_exe(&a, "other", "");
+        let b_tool = create_exe(&b, "tool", "");
+
+        let a_path = env::join_paths([&a, &b]).unwrap();
+        let b_path = env::join_paths([&b, &a]).unwrap();
+
+        assert_eq!(find_shell_in_path("tool", &a_path), Some(a_tool));
+        assert_eq!(find_shell_in_path("other", &a_path), Some(a_other));
+        assert_eq!(find_shell_in_path("tool", &b_path), Some(b_tool));
+    }
+
+    #[test]
+    fn doesnt_remember_a_missing_shell() {
+        let sandbox = create_empty_sandbox();
+        let path = env::join_paths([sandbox.path()]).unwrap();
+
+        assert_eq!(find_shell_in_path("tool", &path), None);
+
+        let expected = create_exe(sandbox.path(), "tool", "");
+
+        assert_eq!(find_shell_in_path("tool", &path), Some(expected));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn finds_a_shell_on_the_system_path() {
+        let shell = find_shell_on_path("sh").unwrap();
+
+        assert!(shell.is_absolute());
         assert_eq!(
-            resolve_shell_program("starbase-missing-shell"),
-            "starbase-missing-shell"
+            find_shell_in_path("sh", &env::var_os("PATH").unwrap()),
+            Some(shell)
         );
+    }
+
+    #[test]
+    fn returns_none_when_missing_from_the_system_path() {
+        assert_eq!(find_shell_on_path("starbase-missing-shell"), None);
+    }
+
+    // Not every shell is installed, so this covers both outcomes
+    #[test]
+    fn uses_the_found_shell_or_falls_back_to_the_name() {
+        for shell_type in ShellType::variants() {
+            let shell = shell_type.build();
+            let name = shell_type.to_string();
+            let expected = find_shell_on_path(&name).unwrap_or_else(|| PathBuf::from(&name));
+
+            assert_eq!(shell.get_exe_path(), expected, "{shell_type}");
+            assert_eq!(
+                shell.create_wrapped_command("echo").get_program(),
+                expected,
+                "{shell_type}"
+            );
+        }
     }
 
     // A `bash` within a directory that's prepended to the command's own `PATH`,
@@ -298,7 +373,7 @@ mod resolve_shell_program {
     #[cfg(unix)]
     #[test]
     fn wrapped_command_isnt_replaced_by_a_shell_on_its_own_path() {
-        if find_shell_path(ShellType::Bash).is_none() {
+        if find_shell_on_path(ShellType::Bash.to_string()).is_none() {
             return;
         }
 

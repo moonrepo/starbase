@@ -74,8 +74,8 @@ fn base64_encode<T: AsRef<OsStr>>(decoded: T) -> String {
 /// UTF-16LE + base64, which PowerShell decodes internally, bypassing the mismatch
 /// between Rust's Windows argument quoting (MSVCRT-style `\"`) and PowerShell's
 /// own parser (`""` / backtick).
-pub(crate) fn build_encoded_command(program: impl AsRef<str>, script: OsString) -> Command {
-    let mut command = Command::new(super::resolve_shell_program(program.as_ref()));
+pub(crate) fn build_encoded_command(program: PathBuf, script: OsString) -> Command {
+    let mut command = Command::new(program);
     command.args(["-NoLogo", "-NoProfile", "-EncodedCommand"]);
     command.arg(base64_encode(script));
     command
@@ -192,7 +192,7 @@ impl Shell for PowerShell {
     }
 
     fn create_wrapped_command_with(&self, script: OsString) -> Command {
-        build_encoded_command(self.to_string(), script)
+        build_encoded_command(self.get_exe_path(), script)
     }
 
     fn format(&self, statement: Statement<'_>) -> String {

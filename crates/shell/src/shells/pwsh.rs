@@ -30,7 +30,7 @@ impl Shell for Pwsh {
     }
 
     fn create_wrapped_command_with(&self, script: OsString) -> Command {
-        super::powershell::build_encoded_command(self.to_string(), script)
+        super::powershell::build_encoded_command(self.get_exe_path(), script)
     }
 
     fn format(&self, statement: Statement<'_>) -> String {
