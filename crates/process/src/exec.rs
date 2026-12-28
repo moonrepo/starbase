@@ -48,7 +48,7 @@ impl<R: Reporter> Command<R> {
             // CI providers like CircleCI persist environment variables between
             // steps through this file, so an `export PATH=...` within it will
             // overwrite the `PATH` we explicitly set for this process.
-            // https://github.com/moonrepo/moon/issues/1998
+            // https://github.com/titon/moon/issues/1998
             if matches!(shell_type, starbase_shell::ShellType::Bash)
                 && !self.env.contains_key(OsStr::new("BASH_ENV"))
             {
@@ -123,7 +123,7 @@ impl<R: Reporter> Command<R> {
     // falls back to `fork` + `exec` when the child's `PATH` differs from
     // this process's own, and a forked child of a multi-threaded process
     // can crash before it executes the binary on macOS.
-    // https://github.com/moonrepo/moon/issues/2834
+    // https://github.com/titon/moon/issues/2834
     fn create_program_command(&self, lookup_path: Option<&OsStr>) -> StdCommand {
         let program = self.exe.as_os_str();
 

@@ -437,7 +437,7 @@ print $"unhooked=(registered)"
 // A `pre_prompt` entry may be a string, a closure, or a record whose `code`
 // is either, optionally with a `condition`. The hook functions filter that
 // list to find their own apply entry, and must not choke on any of the other
-// shapes, nor drop them (https://github.com/moonrepo/starbase/issues/221).
+// shapes, nor drop them (https://github.com/titon/starbase/issues/221).
 #[test]
 fn nu_leaves_other_hook_entries_alone() {
     let hook = format_hook(

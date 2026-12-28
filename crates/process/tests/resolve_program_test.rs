@@ -2,7 +2,7 @@
 // the child's `PATH` differs from this process's own, so that the lookup is
 // cached. On Unix, the standard library can then also spawn it with
 // `posix_spawn` instead of `fork` + `exec`.
-// https://github.com/moonrepo/moon/issues/2834
+// https://github.com/titon/moon/issues/2834
 
 use starbase_console::{Console, EmptyReporter};
 use starbase_sandbox::{Sandbox, create_empty_sandbox};

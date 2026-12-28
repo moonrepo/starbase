@@ -22,7 +22,7 @@ fn has_bash_profile(home_dir: &Path) -> bool {
 }
 
 fn profile_for_bash(home_dir: &Path) -> PathBuf {
-    // https://github.com/moonrepo/starbase/issues/99
+    // https://github.com/titon/starbase/issues/99
     // Ubuntu doesn't have .bash_profile. It uses .profile instead.
     // If .bash_profile is newly created, .profile will be no longer loaded.
     if has_bash_profile(home_dir) {

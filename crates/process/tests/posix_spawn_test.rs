@@ -5,7 +5,7 @@
 // Forks are counted with a `pthread_atfork` handler, which `fork` runs in
 // this process and `posix_spawn` doesn't. This file holds a single test, so
 // that no other test can fork at the same time.
-// https://github.com/moonrepo/moon/issues/2834
+// https://github.com/titon/moon/issues/2834
 
 use starbase_console::EmptyReporter;
 use starbase_sandbox::create_empty_sandbox;

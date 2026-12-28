@@ -4,7 +4,7 @@ version = "0.14.10"
 edition = "2024"
 license = "MIT"
 description = "Utilities for packing and unpacking archives. Supports tar, zip, dmg, and pkg."
-repository = "https://github.com/moonrepo/starbase"
+repository = "https://github.com/titon/starbase"
 rust-version = "1.89.0"
 
 [package.metadata.docs.rs]
@@ -27,7 +27,7 @@ liblzma = { version = "0.4.9", optional = true, features = ["static"] }
 zstd = { version = "0.14.5", optional = true }
 
 # tar
-# https://github.com/moonrepo/starbase/issues/56
+# https://github.com/titon/starbase/issues/56
 binstall-tar = { version = "0.4.42", optional = true }
 
 # zip

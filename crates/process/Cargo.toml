@@ -4,7 +4,7 @@ version = "0.4.5"
 edition = "2024"
 license = "MIT"
 description = "Process utilities."
-repository = "https://github.com/moonrepo/starbase"
+repository = "https://github.com/titon/starbase"
 rust-version = "1.95.0"
 
 [dependencies]

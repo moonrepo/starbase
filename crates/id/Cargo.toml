@@ -4,7 +4,7 @@ version = "0.5.2"
 edition = "2024"
 license = "MIT"
 description = "A compact string identifier."
-repository = "https://github.com/moonrepo/starbase"
+repository = "https://github.com/titon/starbase"
 rust-version = "1.85.0"
 
 [dependencies]
