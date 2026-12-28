@@ -115,7 +115,7 @@ mod download {
     fn errors_invalid_url() {
         let sandbox = create_empty_sandbox();
         let error = run_async(net::download_from_url(
-            "raw.githubusercontent.com/moonrepo/starbase/master/README.md",
+            "raw.githubusercontent.com/titon/starbase/master/README.md",
             sandbox.path().join("README.md"),
         ))
         .unwrap_err();

@@ -74,6 +74,6 @@ mod id {
 
     #[test]
     fn supports_npm_package() {
-        assert!(Id::new("@moonrepo/cli").is_ok());
+        assert!(Id::new("@titon/cli").is_ok());
     }
 }

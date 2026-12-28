@@ -4,14 +4,16 @@ version = "0.7.5"
 edition = "2024"
 license = "MIT"
 description = "Console reporting layer."
-repository = "https://github.com/moonrepo/starbase"
+repository = "https://github.com/titon/starbase"
 rust-version = "1.95.0"
 
 [dependencies]
 starbase_styles = { version = "0.6.11", path = "../styles" }
 crossterm = { workspace = true, optional = true }
 futures-util = { version = "0.3.34", optional = true }
-iocraft = { workspace = true, optional = true, features = ["unstable-output-streams"] }
+iocraft = { workspace = true, optional = true, features = [
+	"unstable-output-streams",
+] }
 miette = { workspace = true, optional = true }
 parking_lot = { workspace = true }
 serde = { workspace = true, optional = true }
@@ -29,4 +31,10 @@ libc = { workspace = true }
 default = []
 miette = ["dep:miette"]
 serde = ["crossterm/serde", "dep:serde", "dep:serde_json"]
-ui = ["dep:crossterm", "dep:futures-util", "dep:iocraft", "dep:supports-unicode", "dep:tokio"]
+ui = [
+	"dep:crossterm",
+	"dep:futures-util",
+	"dep:iocraft",
+	"dep:supports-unicode",
+	"dep:tokio",
+]
