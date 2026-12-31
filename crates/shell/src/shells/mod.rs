@@ -170,6 +170,12 @@ pub trait Shell: Debug + Display + Send + Sync {
         find_shell_on_path(self.to_string()).unwrap_or_else(|| PathBuf::from(self.to_string()))
     }
 
+    /// Return the path that new terminals read, and in which `PATH` can be modified.
+    /// It may not exist yet.
+    fn get_interactive_path(&self, home_dir: &Path) -> PathBuf {
+        self.get_config_path(home_dir)
+    }
+
     /// Return a list of all possible profile/rc/config paths.
     /// Ordered from most to least common/applicable.
     fn get_profile_paths(&self, home_dir: &Path) -> Vec<PathBuf>;
