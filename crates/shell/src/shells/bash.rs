@@ -119,6 +119,21 @@ impl Shell for Bash {
         profile_for_bash(home_dir)
     }
 
+    fn get_interactive_path(&self, home_dir: &Path) -> PathBuf {
+        // On macOS, terminals open login shells, which don't read `.bashrc`.
+        // Elsewhere, most open non-login shells, which only read `.bashrc`,
+        // and the login profiles that distros ship load it too.
+        if !cfg!(target_os = "macos") {
+            let rc_path = home_dir.join(".bashrc");
+
+            if rc_path.exists() {
+                return rc_path;
+            }
+        }
+
+        profile_for_bash(home_dir)
+    }
+
     fn get_profile_paths(&self, home_dir: &Path) -> Vec<PathBuf> {
         if has_bash_profile(home_dir) {
             vec![
@@ -142,7 +157,7 @@ impl fmt::Display for Bash {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use starbase_sandbox::assert_snapshot;
+    use starbase_sandbox::{assert_snapshot, create_empty_sandbox};
 
     #[test]
     fn formats_env_var() {
@@ -197,6 +212,34 @@ mod tests {
                 function: "_starbase_hook".into(),
             })
             .unwrap()
+        );
+    }
+
+    #[test]
+    fn returns_interactive_path() {
+        let shell = Bash::new();
+        let is_macos = cfg!(target_os = "macos");
+
+        let sandbox = create_empty_sandbox();
+        let home_dir = sandbox.path();
+
+        assert_eq!(
+            shell.get_interactive_path(home_dir),
+            home_dir.join(".profile")
+        );
+
+        sandbox.create_file(".bashrc", "");
+
+        assert_eq!(
+            shell.get_interactive_path(home_dir),
+            home_dir.join(if is_macos { ".profile" } else { ".bashrc" })
+        );
+
+        sandbox.create_file(".bash_profile", "");
+
+        assert_eq!(
+            shell.get_interactive_path(home_dir),
+            home_dir.join(if is_macos { ".bash_profile" } else { ".bashrc" })
         );
     }
 

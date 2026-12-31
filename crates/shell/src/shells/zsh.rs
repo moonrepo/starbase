@@ -56,6 +56,9 @@ impl Shell for Zsh {
         self.dir.as_deref().unwrap_or(home_dir).join(".zshrc")
     }
 
+    // `.zshenv` is read by every shell, including scripts. On macOS, login shells
+    // then run `path_helper`, which moves the system directories to the front of
+    // `PATH`, so use `get_interactive_path` for changes to `PATH`.
     fn get_env_path(&self, home_dir: &Path) -> PathBuf {
         self.dir.as_deref().unwrap_or(home_dir).join(".zshenv")
     }
